@@ -1,4 +1,9 @@
-import type {SavedSessionPointer} from '../types/alimentation';
+import type {
+  ActiveSessionAuth,
+  AppSettings,
+  SavedSessionPointer,
+  Store,
+} from '../types/alimentation';
 
 export const ACTIVE_SESSION_STORAGE_KEY = 'alimentation_active_session_v1';
 
@@ -83,6 +88,67 @@ export function loadActiveSessionPointer(): SavedSessionPointer | null {
 export function clearActiveSessionPointer(): void {
   try {
     window.localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export interface CachedSharedSession {
+  auth: ActiveSessionAuth;
+  ownerId: string;
+  store: Store;
+  settings: AppSettings;
+  savedAt: string;
+}
+
+const SHARED_CACHE_PREFIX = 'alimentation_shared_cache_v1_';
+
+export function saveSharedSessionCache(accessHash: string, payload: CachedSharedSession): void {
+  if (!/^[a-f0-9]{64}$/.test(accessHash)) return;
+  try {
+    window.localStorage.setItem(
+      `${SHARED_CACHE_PREFIX}${accessHash}`,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadSharedSessionCache(accessHash: string): CachedSharedSession | null {
+  if (!/^[a-f0-9]{64}$/.test(accessHash)) return null;
+  try {
+    const raw = window.localStorage.getItem(`${SHARED_CACHE_PREFIX}${accessHash}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSharedSession>;
+    if (
+      parsed?.auth &&
+      parsed?.store &&
+      Array.isArray(parsed.store.products) &&
+      typeof parsed.ownerId === 'string' &&
+      parsed?.settings
+    ) {
+      return {
+        auth: parsed.auth,
+        ownerId: parsed.ownerId,
+        store: {
+          ...parsed.store,
+          sales: parsed.store.sales && typeof parsed.store.sales === 'object' ? parsed.store.sales : {},
+        },
+        settings: parsed.settings,
+        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSharedSessionCache(accessHash: string): void {
+  if (!/^[a-f0-9]{64}$/.test(accessHash)) return;
+  try {
+    window.localStorage.removeItem(`${SHARED_CACHE_PREFIX}${accessHash}`);
   } catch {
     // Ignore
   }

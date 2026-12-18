@@ -6,6 +6,7 @@ import {
   doc,
   FieldPath,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -28,6 +29,18 @@ import type {
 import {createStore} from '../utils/storage';
 
 export const OWNER_EMAIL = 'lyssarcey@gmail.com';
+
+export function isOfflineFirestoreError(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const code = (error as {code?: string})?.code ?? '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch')
+  );
+}
 
 export function isOwnerAdmin(user: User | null): boolean {
   return Boolean(
@@ -397,8 +410,35 @@ export async function patchSaleEntryDoc(
 
   let op: OperationType = OperationType.GET;
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) {
+    let exists = false;
+    let offlineUnknown = false;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        const cached = await getDocFromCache(ref);
+        exists = cached.exists();
+      } catch {
+        offlineUnknown = true;
+      }
+    } else {
+      try {
+        const existing = await getDoc(ref);
+        exists = existing.exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            const cached = await getDocFromCache(ref);
+            exists = cached.exists();
+          } catch {
+            offlineUnknown = true;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+
+    if (!exists || offlineUnknown) {
       if (rounded <= 0) return;
       op = OperationType.CREATE;
       const initialEntries: DaySales = componentId
@@ -421,6 +461,7 @@ export async function patchSaleEntryDoc(
     op = OperationType.UPDATE;
     await updateDoc(ref, targetPath, targetValue, new FieldPath('updatedAt'), serverTimestamp());
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, op, path);
   }
 }
@@ -440,11 +481,33 @@ export async function removeProductFromSaleDoc(
     : new FieldPath('entries', productId);
   let op: OperationType = OperationType.GET;
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) return;
+    let exists = false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        exists = (await getDocFromCache(ref)).exists();
+      } catch {
+        return;
+      }
+    } else {
+      try {
+        exists = (await getDoc(ref)).exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            exists = (await getDocFromCache(ref)).exists();
+          } catch {
+            return;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+    if (!exists) return;
     op = OperationType.UPDATE;
     await updateDoc(ref, targetPath, deleteField(), new FieldPath('updatedAt'), serverTimestamp());
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, op, path);
   }
 }

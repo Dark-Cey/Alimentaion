@@ -32,6 +32,7 @@ import {
   ensureUserProfile,
   fetchFullDataForBackup,
   importDataToFirestore,
+  isOfflineFirestoreError,
   isOwnerAdmin,
   patchSaleEntryDoc,
   removeProductFromSaleDoc,
@@ -58,7 +59,7 @@ import {
   updateSharedStoreNameDoc,
   updateSharedStoreProductsDoc,
   updateSharedStoreWeekSettingsDoc,
-  verifySessionByHash,
+  verifySessionStatusByHash,
 } from './services/sessionService';
 import type {
   ActiveSessionAuth,
@@ -72,7 +73,10 @@ import type {
 } from './types/alimentation';
 import {
   clearActiveSessionPointer,
+  clearSharedSessionCache,
   loadActiveSessionPointer,
+  loadSharedSessionCache,
+  saveSharedSessionCache,
 } from './utils/sessionCrypto';
 import {countRecordedDays, createStore, loadData, saveData, todayIso, uid} from './utils/storage';
 
@@ -232,8 +236,12 @@ export default function App() {
   }, []);
 
   const reportSyncFailure = useCallback((err: unknown) => {
+    if (isOfflineFirestoreError(err)) {
+      setSavedLabel('Hors ligne — enregistré localement, sync auto dès reconnexion');
+      return;
+    }
     console.error(err);
-    setSyncError('Synchronisation interrompue. Vérifiez votre connexion puis réessayez.');
+    setSyncError('Synchronisation interrompue. Vos données restent enregistrées sur cet appareil.');
     window.setTimeout(() => setSyncError(null), 5000);
   }, []);
 
@@ -304,6 +312,14 @@ export default function App() {
     }
 
     if (tasks.length > 0) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        // Firestore queues writes in IndexedDB immediately; don't await server ack offline
+        for (const t of tasks) {
+          void t.catch(() => {});
+        }
+        markSaved(true);
+        return;
+      }
       await Promise.all(tasks);
       markSaved();
     }
@@ -349,18 +365,27 @@ export default function App() {
           return;
         }
 
-        // Owner signed in cleanly
+        // Owner signed in cleanly — hydrate immediately from localStorage for instant offline launch
         clearActiveSessionPointer();
         setActiveSession(null);
         setAuthNotice(null);
         setOwnerUser(currentUser);
-        setAuthReady(true);
-        setLoadingData(true);
-        try {
-          await ensureUserProfile(currentUser);
-        } catch (err) {
-          reportSyncFailure(err);
+        const localOwnerData = loadData();
+        if (localOwnerData && localOwnerData.stores.length > 0) {
+          setData(localOwnerData);
+          setActiveStoreId((curr) =>
+            curr && localOwnerData.stores.some((s) => s.id === curr)
+              ? curr
+              : localOwnerData.stores[0].id
+          );
+          setLoadingData(false);
+        } else {
+          setLoadingData(true);
         }
+        setAuthReady(true);
+        void ensureUserProfile(currentUser).catch((err) => {
+          if (!isOfflineFirestoreError(err)) reportSyncFailure(err);
+        });
         return;
       }
 
@@ -372,16 +397,48 @@ export default function App() {
 
       const saved = loadActiveSessionPointer();
       if (saved) {
-        const verified = await verifySessionByHash(saved.accessHash);
-        if (cancelled) return;
-        if (verified) {
-          setActiveSession(verified);
+        const cached = loadSharedSessionCache(saved.accessHash);
+        if (cached) {
+          // Instant offline-first boot using cached session snapshot
+          setActiveSession(cached.auth);
+          setSharedOwnerId(cached.ownerId);
+          setSharedCanManageProducts(cached.auth.canManageProducts);
+          setData({
+            version: 1,
+            settings: cached.settings,
+            stores: [cached.store],
+          });
+          setActiveStoreId(cached.store.id);
+          setLoadingData(false);
+          setAuthReady(true);
+        } else {
           setLoadingData(true);
+        }
+
+        const result = await verifySessionStatusByHash(saved.accessHash);
+        if (cancelled) return;
+        if (result.status === 'active') {
+          setActiveSession(result.auth);
           setAuthReady(true);
           return;
         }
+        if (result.status === 'offline') {
+          if (cached) {
+            markSaved(true);
+            setAuthReady(true);
+            return;
+          }
+          // No cache yet and offline: stay on login screen with clear message
+          setAuthNotice('Connectez-vous une première fois à internet pour charger cette session hors ligne.');
+          setLoadingData(false);
+          setAuthReady(true);
+          return;
+        }
+        // Explicitly revoked by owner
         clearActiveSessionPointer();
+        clearSharedSessionCache(saved.accessHash);
         setActiveSession(null);
+        setData(createEmptyData());
         setAuthNotice('Votre session a été désactivée ou modifiée par le propriétaire.');
       } else {
         setActiveSession(null);
@@ -540,7 +597,15 @@ export default function App() {
   useEffect(() => {
     if (!isSharedMode || !activeSharedHash) return;
     const hash = activeSharedHash;
-    setLoadingData(true);
+    const cached = !isOwnerInspectingSession ? loadSharedSessionCache(hash) : null;
+    if (cached) {
+      setSharedOwnerId(cached.ownerId);
+      setSharedCanManageProducts(cached.auth.canManageProducts);
+      setActiveStoreId(hash);
+      setLoadingData(false);
+    } else {
+      setLoadingData(true);
+    }
     setLocalImportCandidate(null);
 
     const handleRevoked = () => {
@@ -550,6 +615,7 @@ export default function App() {
         showToast('Cette session a été désactivée ou supprimée');
       } else {
         clearActiveSessionPointer();
+        clearSharedSessionCache(hash);
         setActiveSession(null);
         setData(createEmptyData());
         setAuthNotice('Votre session a été désactivée ou modifiée par le propriétaire.');
@@ -621,12 +687,38 @@ export default function App() {
     };
   }, [isSharedMode, activeSharedHash, isOwnerInspectingSession, markSaved, reportSyncFailure, showToast]);
 
-  // Mirror localStorage only for owner's own personal stores
+  // Mirror localStorage for BOTH owner's personal stores AND delegated shared session
   useEffect(() => {
     if (ownerUser && !isOwnerInspectingSession && !loadingData && data.stores.length > 0) {
       saveData(data);
     }
-  }, [data, ownerUser, isOwnerInspectingSession, loadingData]);
+    if (!ownerUser && activeSession && sharedOwnerId && data.stores.length > 0) {
+      const store = data.stores.find((s) => s.id === activeSession.accessHash) ?? data.stores[0];
+      if (store) {
+        saveSharedSessionCache(activeSession.accessHash, {
+          auth: {
+            ...activeSession,
+            storeName: store.name,
+            canManageProducts: sharedCanManageProducts,
+            weekStart: data.settings.weekStart,
+            weekEnd: data.settings.weekEnd,
+          },
+          ownerId: sharedOwnerId,
+          store,
+          settings: data.settings,
+          savedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }, [
+    data,
+    ownerUser,
+    isOwnerInspectingSession,
+    loadingData,
+    activeSession,
+    sharedOwnerId,
+    sharedCanManageProducts,
+  ]);
 
   const scheduleSalePatch = useCallback(
     (
@@ -1203,11 +1295,18 @@ export default function App() {
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
-    await flushAllPendingWrites().catch(() => {});
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      await flushAllPendingWrites().catch(() => {});
+    } else {
+      void flushAllPendingWrites().catch(() => {});
+    }
     if (ownerUser) {
       await signOut(auth);
       setInspectedSession(null);
     } else {
+      if (activeSession) {
+        clearSharedSessionCache(activeSession.accessHash);
+      }
       clearActiveSessionPointer();
       setActiveSession(null);
       setData(createEmptyData());

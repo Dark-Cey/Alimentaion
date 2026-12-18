@@ -5,6 +5,7 @@ import {
   doc,
   FieldPath,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -17,6 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {db, handleFirestoreError, OperationType} from '../firebase';
+import {isOfflineFirestoreError} from './firestoreService';
 import type {
   ActiveSessionAuth,
   AppSettings,
@@ -380,24 +382,44 @@ export async function deleteOwnerSession(
   }
 }
 
-export async function verifySessionByHash(accessHash: string): Promise<ActiveSessionAuth | null> {
-  if (!HEX64_RE.test(accessHash)) return null;
+export type SessionVerifyResult =
+  | {status: 'active'; auth: ActiveSessionAuth}
+  | {status: 'revoked'}
+  | {status: 'offline'};
+
+export async function verifySessionStatusByHash(
+  accessHash: string
+): Promise<SessionVerifyResult> {
+  if (!HEX64_RE.test(accessHash)) return {status: 'revoked'};
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {status: 'offline'};
+  }
   try {
     const snap = await getDoc(doc(db, 'sharedStores', accessHash));
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      return snap.metadata.fromCache ? {status: 'offline'} : {status: 'revoked'};
+    }
     const raw = snap.data();
-    if (raw.active !== true) return null;
+    if (raw.active !== true) {
+      return snap.metadata.fromCache ? {status: 'offline'} : {status: 'revoked'};
+    }
     return {
-      accessHash,
-      sessionCode: typeof raw.sessionCode === 'string' ? raw.sessionCode : '',
-      label: typeof raw.label === 'string' ? raw.label : 'Session',
-      storeName: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Boutique',
-      canManageProducts: Boolean(raw.canManageProducts),
-      weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
-      weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
+      status: 'active',
+      auth: {
+        accessHash,
+        sessionCode: typeof raw.sessionCode === 'string' ? raw.sessionCode : '',
+        label: typeof raw.label === 'string' ? raw.label : 'Session',
+        storeName: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Boutique',
+        canManageProducts: Boolean(raw.canManageProducts),
+        weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
+        weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const code = (err as {code?: string})?.code ?? '';
+    if (code === 'permission-denied') return {status: 'revoked'};
+    if (isOfflineFirestoreError(err)) return {status: 'offline'};
+    return {status: 'offline'};
   }
 }
 
@@ -410,12 +432,16 @@ export async function verifySessionCredentials(
   if (normalizedCode.length < 3 || cleanKey.length < 4) {
     throw new Error('Entrez un numéro de session et une clé de sécurité valides.');
   }
-  const accessHash = await computeSessionAccessHash(normalizedCode, cleanKey);
-  const verified = await verifySessionByHash(accessHash);
-  if (!verified) {
-    throw new Error('Numéro de session ou clé de sécurité invalide (ou session désactivée par le propriétaire).');
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('Une connexion internet est requise uniquement pour la première ouverture de cette session.');
   }
-  return verified;
+  const accessHash = await computeSessionAccessHash(normalizedCode, cleanKey);
+  const result = await verifySessionStatusByHash(accessHash);
+  if (result.status === 'active') return result.auth;
+  if (result.status === 'offline') {
+    throw new Error('Impossible de joindre le serveur pour vérifier la session. Vérifiez votre connexion internet.');
+  }
+  throw new Error('Numéro de session ou clé de sécurité invalide (ou session désactivée par le propriétaire).');
 }
 
 export interface SharedStoreSnapshot {
@@ -529,8 +555,32 @@ export async function patchSharedSaleEntryDoc(
 
   let op: OperationType = OperationType.GET;
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) {
+    let exists = false;
+    let offlineUnknown = false;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        exists = (await getDocFromCache(ref)).exists();
+      } catch {
+        offlineUnknown = true;
+      }
+    } else {
+      try {
+        exists = (await getDoc(ref)).exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            exists = (await getDocFromCache(ref)).exists();
+          } catch {
+            offlineUnknown = true;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+
+    if (!exists || offlineUnknown) {
       if (rounded <= 0) return;
       op = OperationType.CREATE;
       const initialEntries: DaySales = componentId
@@ -553,6 +603,7 @@ export async function patchSharedSaleEntryDoc(
     op = OperationType.UPDATE;
     await updateDoc(ref, targetPath, targetValue, new FieldPath('updatedAt'), serverTimestamp());
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, op, path);
   }
 }
@@ -571,11 +622,33 @@ export async function removeProductFromSharedSaleDoc(
     : new FieldPath('entries', productId);
   let op: OperationType = OperationType.GET;
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) return;
+    let exists = false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        exists = (await getDocFromCache(ref)).exists();
+      } catch {
+        return;
+      }
+    } else {
+      try {
+        exists = (await getDoc(ref)).exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            exists = (await getDocFromCache(ref)).exists();
+          } catch {
+            return;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+    if (!exists) return;
     op = OperationType.UPDATE;
     await updateDoc(ref, targetPath, deleteField(), new FieldPath('updatedAt'), serverTimestamp());
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, op, path);
   }
 }
