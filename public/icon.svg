@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Alimentation">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b7a4b" />
+      <stop offset="100%" stop-color="#064b2d" />
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="244" fill="url(#g)" />
+  <path d="M256 392C256 392 128 310 128 206C128 158 164 128 204 128C228 128 247 141 256 158C265 141 284 128 308 128C348 128 384 158 384 206C384 310 256 392 256 392Z" fill="#FFFFFF" />
+  <path d="M204 166V214C204 226 211 235 220 238V340" stroke="#075b35" stroke-width="14" stroke-linecap="round" fill="none" />
+  <path d="M220 166V214M236 166V214C236 226 229 235 220 238" stroke="#075b35" stroke-width="14" stroke-linecap="round" fill="none" />
+  <ellipse cx="298" cy="198" rx="22" ry="30" fill="#075b35" />
+  <path d="M298 228V340" stroke="#075b35" stroke-width="14" stroke-linecap="round" fill="none" />
+</svg>

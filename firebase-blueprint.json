@@ -1,0 +1,272 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil privé du compte propriétaire Google et préférences de semaine.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifiant Firebase Auth du propriétaire."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Adresse email Google vérifiée du propriétaire."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nom affiché du propriétaire."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "URL de la photo de profil Google (optionnelle)."
+        },
+        "weekStart": {
+          "type": "integer",
+          "description": "Premier jour de la semaine (0 = Dimanche à 6 = Samedi)."
+        },
+        "weekEnd": {
+          "type": "integer",
+          "description": "Dernier jour de la semaine (0 = Dimanche à 6 = Samedi)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de création du compte."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de dernière mise à jour."
+        }
+      },
+      "required": ["uid", "email", "displayName", "weekStart", "weekEnd", "createdAt", "updatedAt"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Boutique alimentaire privée du propriétaire avec sa liste d'articles simples et composés.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID du propriétaire de la boutique."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Nom de la boutique."
+        },
+        "products": {
+          "type": "array",
+          "description": "Liste bornée des articles de la boutique (max 150)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de création."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de modification."
+        }
+      },
+      "required": ["ownerId", "name", "products", "createdAt", "updatedAt"]
+    },
+    "DailySale": {
+      "title": "DailySale",
+      "description": "Recettes journalières en FCFA pour une boutique et une date ISO (YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID du propriétaire."
+        },
+        "storeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID de la boutique ou du hash de session parent."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date ISO YYYY-MM-DD."
+        },
+        "entries": {
+          "type": "object",
+          "description": "Montants par productId (nombre pour simple, objet componentId -> nombre pour composé)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de dernière saisie."
+        }
+      },
+      "required": ["ownerId", "storeId", "date", "entries", "updatedAt"]
+    },
+    "OwnerSession": {
+      "title": "OwnerSession",
+      "description": "Registre privé des sessions de connexion créées par le propriétaire (numéro de session, clé de sécurité et hash d'accès).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "displayCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "securityKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "accessHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "canManageProducts": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "sessionCode", "displayCode", "securityKey", "accessHash", "label", "active", "canManageProducts", "createdAt", "updatedAt"]
+    },
+    "SharedStore": {
+      "title": "SharedStore",
+      "description": "Boutique partagée indexée par le hash SHA-256 (numéro de session + clé de sécurité) pour accès temps réel sans compte Google.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "products": {
+          "type": "array"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "canManageProducts": {
+          "type": "boolean"
+        },
+        "weekStart": {
+          "type": "integer"
+        },
+        "weekEnd": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "sessionId", "sessionCode", "label", "name", "products", "active", "canManageProducts", "weekStart", "weekEnd", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {"$ref": "#/entities/UserProfile"},
+      "description": "Profil privé du compte propriétaire Google et préférences de semaine."
+    },
+    "/users/{userId}/stores/{storeId}": {
+      "schema": {"$ref": "#/entities/Store"},
+      "description": "Boutiques privées du propriétaire."
+    },
+    "/users/{userId}/stores/{storeId}/dailySales/{dateIso}": {
+      "schema": {"$ref": "#/entities/DailySale"},
+      "description": "Recettes journalières des boutiques privées du propriétaire."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": {"$ref": "#/entities/OwnerSession"},
+      "description": "Identifiants des sessions créées par le propriétaire (lecture/écriture réservées au propriétaire)."
+    },
+    "/sharedStores/{accessHash}": {
+      "schema": {"$ref": "#/entities/SharedStore"},
+      "description": "Espace boutique de session indexé par le hash SHA-256 des identifiants."
+    },
+    "/sharedStores/{accessHash}/dailySales/{dateIso}": {
+      "schema": {"$ref": "#/entities/DailySale"},
+      "description": "Recettes journalières synchronisées en temps réel entre la session et le propriétaire."
+    },
+    "/admins/{adminId}": {
+      "schema": {"$ref": "#/entities/UserProfile"},
+      "description": "Registre en lecture seule des administrateurs."
+    }
+  }
+}

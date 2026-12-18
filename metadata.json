@@ -1,0 +1,6 @@
+{
+  "name": "Atelier PWA",
+  "description": "Concevez, prévisualisez et exportez votre application web installable : manifeste, icônes PNG, service worker et mode hors ligne.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

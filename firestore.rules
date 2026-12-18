@@ -1,0 +1,331 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        (('email' in request.auth.token) && request.auth.token.email == 'lyssarcey@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHex64(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidSessionCode(code) {
+      return code is string && code.size() >= 3 && code.size() <= 64 && code.matches('^[a-z0-9][a-z0-9_\\-]*$');
+    }
+
+    function isValidDateIso(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidDayIndex(n) {
+      return n is int && n >= 0 && n <= 6;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Entity validation blueprints (synchronized with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && isValidDayIndex(data.weekStart)
+        && isValidDayIndex(data.weekEnd)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStore(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.products is list && data.products.size() <= 150
+        && (data.products.size() == 0 || data.products[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailySale(data, userId, storeId, dateIso) {
+      return data.keys().hasAll(['ownerId', 'storeId', 'date', 'entries', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'storeId', 'date', 'entries', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.storeId is string && data.storeId == storeId
+        && isValidDateIso(data.date) && data.date == dateIso
+        && data.entries is map && data.entries.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedDailySale(data, accessHash, dateIso) {
+      return data.keys().hasAll(['ownerId', 'storeId', 'date', 'entries', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'storeId', 'date', 'entries', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.storeId is string && data.storeId == accessHash
+        && isValidDateIso(data.date) && data.date == dateIso
+        && data.entries is map && data.entries.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidSessionCode(data.sessionCode)
+        && data.displayCode is string && data.displayCode.size() >= 3 && data.displayCode.size() <= 64
+        && data.securityKey is string && data.securityKey.size() >= 4 && data.securityKey.size() <= 64
+        && isValidHex64(data.accessHash)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.active is bool
+        && data.canManageProducts is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedStore(data, accessHash) {
+      return data.keys().hasAll(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.sessionId)
+        && isValidSessionCode(data.sessionCode)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.products is list && data.products.size() <= 150
+        && (data.products.size() == 0 || data.products[0] is map)
+        && data.active is bool
+        && data.canManageProducts is bool
+        && isValidDayIndex(data.weekStart)
+        && isValidDayIndex(data.weekEnd)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidHex64(accessHash);
+    }
+
+    function isActiveSharedStore(accessHash) {
+      return get(/databases/$(database)/documents/sharedStores/$(accessHash)).data.active == true;
+    }
+
+    // 4. Admins collection (read-only from client SDK to prevent self-promotion)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // 5. Owner-only User Profile (single Google account = owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isAdmin()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && ('email' in request.auth.token)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isAdmin()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['weekStart', 'weekEnd', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'weekStart', 'weekEnd', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // 6. Owner private stores
+      match /stores/{storeId} {
+        allow get: if isValidId(userId) && isValidId(storeId) && isAdmin();
+        allow list: if isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(storeId)
+          && isAdmin()
+          && isValidStore(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(storeId)
+          && isAdmin()
+          && isValidStore(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(storeId) && isAdmin();
+
+        match /dailySales/{dateIso} {
+          allow get: if isValidId(userId) && isValidId(storeId) && isValidDateIso(dateIso) && isAdmin();
+          allow list: if isAdmin();
+
+          allow create: if isValidId(userId)
+            && isValidId(storeId)
+            && isValidDateIso(dateIso)
+            && isAdmin()
+            && isValidDailySale(incoming(), userId, storeId, dateIso)
+            && incoming().updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/users/$(userId)/stores/$(storeId)).data.ownerId == userId;
+
+          allow update: if isValidId(userId)
+            && isValidId(storeId)
+            && isValidDateIso(dateIso)
+            && isAdmin()
+            && isValidDailySale(incoming(), userId, storeId, dateIso)
+            && incoming().ownerId == existing().ownerId
+            && incoming().storeId == existing().storeId
+            && incoming().date == existing().date
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']);
+
+          allow delete: if isValidId(userId) && isValidId(storeId) && isValidDateIso(dateIso) && isAdmin();
+        }
+      }
+
+      // 7. Owner private sessions registry (never readable by session clients)
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isAdmin();
+        allow list: if isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isAdmin()
+          && isValidOwnerSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(sessionId)
+          && isAdmin()
+          && isValidOwnerSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isAdmin();
+      }
+    }
+
+    // 8. Secret-capability Shared Stores (SHA-256 hash path; zero listing for non-admin)
+    match /sharedStores/{accessHash} {
+      allow get: if isValidHex64(accessHash) && (isAdmin() || resource.data.active == true);
+      allow list: if isAdmin();
+
+      allow create: if isValidHex64(accessHash)
+        && isAdmin()
+        && isValidSharedStore(incoming(), accessHash)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidHex64(accessHash)
+        && isValidSharedStore(incoming(), accessHash)
+        && incoming().ownerId == existing().ownerId
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'updatedAt']))
+          || (
+            existing().active == true
+            && existing().canManageProducts == true
+            && incoming().sessionCode == existing().sessionCode
+            && incoming().label == existing().label
+            && incoming().active == existing().active
+            && incoming().canManageProducts == existing().canManageProducts
+            && incoming().weekStart == existing().weekStart
+            && incoming().weekEnd == existing().weekEnd
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'updatedAt'])
+            )
+          )
+        );
+
+      allow delete: if isValidHex64(accessHash) && isAdmin();
+
+      // Daily sales synced in real time between owner and active session holder
+      match /dailySales/{dateIso} {
+        allow get: if isValidHex64(accessHash)
+          && isValidDateIso(dateIso)
+          && (isAdmin() || isActiveSharedStore(accessHash));
+
+        allow list: if isAdmin() || (
+          isValidHex64(accessHash)
+          && resource.data.storeId == accessHash
+          && isActiveSharedStore(accessHash)
+        );
+
+        allow create: if isValidHex64(accessHash)
+          && isValidDateIso(dateIso)
+          && isValidSharedDailySale(incoming(), accessHash, dateIso)
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isActiveSharedStore(accessHash)
+              && incoming().ownerId == get(/databases/$(database)/documents/sharedStores/$(accessHash)).data.ownerId
+            )
+          );
+
+        allow update: if isValidHex64(accessHash)
+          && isValidDateIso(dateIso)
+          && isValidSharedDailySale(incoming(), accessHash, dateIso)
+          && incoming().ownerId == existing().ownerId
+          && incoming().storeId == existing().storeId
+          && incoming().date == existing().date
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt'])
+          && (isAdmin() || isActiveSharedStore(accessHash));
+
+        allow delete: if isValidHex64(accessHash)
+          && isValidDateIso(dateIso)
+          && (isAdmin() || isActiveSharedStore(accessHash));
+      }
+    }
+  }
+}
