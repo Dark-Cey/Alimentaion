@@ -8,6 +8,8 @@ import {
   ClipboardList,
   HardDriveDownload,
   LogOut,
+  Mail,
+  MessageCircle,
   Plus,
   Store as StoreIcon,
   Upload,
@@ -46,23 +48,34 @@ import {
 } from './services/firestoreService';
 import {
   createOwnerSession,
+  createSharedExtraStoreDoc,
   deleteOwnerSession,
   deleteSharedDaySalesDoc,
+  deleteSharedExtraDaySalesDoc,
+  deleteSharedExtraStoreDoc,
   fetchSharedStoreSnapshotForExport,
+  patchSharedExtraSaleEntryDoc,
   patchSharedSaleEntryDoc,
+  removeProductFromSharedExtraSaleDoc,
   removeProductFromSharedSaleDoc,
   rotateSessionCredentials,
   subscribeOwnerSessions,
+  subscribeSharedExtraStores,
+  subscribeSharedExtraStoreSales,
   subscribeSharedStore,
   subscribeSharedStoreSales,
   toggleSessionActive,
+  updateOwnerWhatsAppNumber,
   updateSessionPermissions,
   updateSessionValidity,
+  updateSharedExtraStoreNameDoc,
+  updateSharedExtraStoreProductsDoc,
   updateSharedStoreNameDoc,
   updateSharedStoreProductsDoc,
   updateSharedStoreWeekSettingsDoc,
   verifySessionStatusByHash,
 } from './services/sessionService';
+import {buildEmailUrl, buildWhatsAppUrl, DEVELOPER_EMAIL, DEVELOPER_NAME} from './utils/contactInfo';
 import type {
   ActiveSessionAuth,
   AlimentationData,
@@ -99,6 +112,7 @@ const TAB_BACKUP = {id: 'backup' as AppTab, label: 'Sauvegarde', shortLabel: 'Ba
 interface PendingSalePatch {
   mode: 'owner' | 'shared';
   ownerId: string;
+  accessHash?: string;
   storeOrHash: string;
   dateIso: string;
   productId: string;
@@ -166,6 +180,9 @@ export default function App() {
   const [activeStoreId, setActiveStoreId] = useState<string>('');
   const [sharedOwnerId, setSharedOwnerId] = useState<string>('');
   const [sharedCanManageProducts, setSharedCanManageProducts] = useState<boolean>(false);
+  const [sharedCanManageStores, setSharedCanManageStores] = useState<boolean>(false);
+  const [sharedOwnerWhatsApp, setSharedOwnerWhatsApp] = useState<string>('');
+  const [ownerWhatsApp, setOwnerWhatsApp] = useState<string>('');
   const [sharedValidFrom, setSharedValidFrom] = useState<string | undefined>(undefined);
   const [sharedValidUntil, setSharedValidUntil] = useState<string | undefined>(undefined);
   const [notifPerm, setNotifPerm] = useState(() => getBrowserNotificationPermission());
@@ -187,11 +204,14 @@ export default function App() {
   const pendingPatchesRef = useRef<Record<string, PendingSalePatch>>({});
   const storeNameTimersRef = useRef<Record<string, number>>({});
   const pendingStoreNamesRef = useRef<
-    Record<string, {mode: 'owner' | 'shared'; ownerId: string; name: string}>
+    Record<string, {mode: 'owner' | 'shared'; ownerId: string; accessHash?: string; name: string}>
   >({});
   const storeProductsTimersRef = useRef<Record<string, number>>({});
   const pendingStoreProductsRef = useRef<
-    Record<string, {mode: 'owner' | 'shared'; ownerId: string; products: Product[]}>
+    Record<
+      string,
+      {mode: 'owner' | 'shared'; ownerId: string; accessHash?: string; products: Product[]}
+    >
   >({});
   const createdDefaultRef = useRef<string | null>(null);
 
@@ -205,12 +225,15 @@ export default function App() {
     return '';
   }, [isOwnerInspectingSession, inspectedSession, ownerUser, activeSession]);
 
+  const canManageActiveProducts = isOwner || sharedCanManageProducts;
+  const canManageActiveStores = isOwner || sharedCanManageStores;
+
   const canEditStructure = useMemo(() => {
     if (isOwner) return true;
-    return Boolean(sharedCanManageProducts);
-  }, [isOwner, sharedCanManageProducts]);
+    return Boolean(sharedCanManageProducts || sharedCanManageStores);
+  }, [isOwner, sharedCanManageProducts, sharedCanManageStores]);
 
-  const canAddMultipleStores = Boolean(isOwner && !isOwnerInspectingSession);
+  const canAddMultipleStores = Boolean(isOwner || (isSharedMode && sharedCanManageStores));
 
   const navTabs = useMemo<
     Array<{id: AppTab; label: string; shortLabel: string; icon: ComponentType<{className?: string}>}>
@@ -219,9 +242,9 @@ export default function App() {
       return [TAB_DAILY, TAB_WEEKLY, TAB_STATS, TAB_MANAGE, TAB_BACKUP];
     }
     const base = [TAB_DAILY, TAB_WEEKLY, TAB_STATS];
-    if (sharedCanManageProducts) base.push(TAB_MANAGE);
+    if (sharedCanManageProducts || sharedCanManageStores) base.push(TAB_MANAGE);
     return base;
-  }, [isOwner, sharedCanManageProducts]);
+  }, [isOwner, sharedCanManageProducts, sharedCanManageStores]);
 
   useEffect(() => {
     if (!navTabs.some((t) => t.id === activeTab)) {
@@ -284,15 +307,26 @@ export default function App() {
       delete pendingPatchesRef.current[key];
       if (patch) {
         if (patch.mode === 'shared') {
+          const isExtra = patch.accessHash && patch.storeOrHash !== patch.accessHash;
           tasks.push(
-            patchSharedSaleEntryDoc(
-              patch.ownerId,
-              patch.storeOrHash,
-              patch.dateIso,
-              patch.productId,
-              patch.componentId,
-              patch.amount
-            )
+            isExtra && patch.accessHash
+              ? patchSharedExtraSaleEntryDoc(
+                  patch.ownerId,
+                  patch.accessHash,
+                  patch.storeOrHash,
+                  patch.dateIso,
+                  patch.productId,
+                  patch.componentId,
+                  patch.amount
+                )
+              : patchSharedSaleEntryDoc(
+                  patch.ownerId,
+                  patch.storeOrHash,
+                  patch.dateIso,
+                  patch.productId,
+                  patch.componentId,
+                  patch.amount
+                )
           );
         } else {
           tasks.push(
@@ -316,8 +350,16 @@ export default function App() {
       const item = pendingStoreNamesRef.current[key];
       delete pendingStoreNamesRef.current[key];
       if (item) {
-        if (item.mode === 'shared') tasks.push(updateSharedStoreNameDoc(key, item.name));
-        else tasks.push(updateStoreNameDoc(item.ownerId, key, item.name));
+        if (item.mode === 'shared') {
+          const isExtra = item.accessHash && key !== item.accessHash;
+          tasks.push(
+            isExtra && item.accessHash
+              ? updateSharedExtraStoreNameDoc(item.accessHash, key, item.name)
+              : updateSharedStoreNameDoc(key, item.name)
+          );
+        } else {
+          tasks.push(updateStoreNameDoc(item.ownerId, key, item.name));
+        }
       }
     }
 
@@ -328,8 +370,16 @@ export default function App() {
       const item = pendingStoreProductsRef.current[key];
       delete pendingStoreProductsRef.current[key];
       if (item) {
-        if (item.mode === 'shared') tasks.push(updateSharedStoreProductsDoc(key, item.products));
-        else tasks.push(updateStoreProductsDoc(item.ownerId, key, item.products));
+        if (item.mode === 'shared') {
+          const isExtra = item.accessHash && key !== item.accessHash;
+          tasks.push(
+            isExtra && item.accessHash
+              ? updateSharedExtraStoreProductsDoc(item.accessHash, key, item.products)
+              : updateSharedStoreProductsDoc(key, item.products)
+          );
+        } else {
+          tasks.push(updateStoreProductsDoc(item.ownerId, key, item.products));
+        }
       }
     }
 
@@ -424,7 +474,9 @@ export default function App() {
           // Instant offline-first boot using cached session snapshot
           setActiveSession(cached.auth);
           setSharedOwnerId(cached.ownerId);
-          setSharedCanManageProducts(cached.auth.canManageProducts);
+          setSharedCanManageProducts(Boolean(cached.auth.canManageProducts));
+          setSharedCanManageStores(Boolean(cached.auth.canManageStores));
+          setSharedOwnerWhatsApp(cached.auth.ownerWhatsApp ?? '');
           setSharedValidFrom(cached.auth.validFrom);
           setSharedValidUntil(cached.auth.validUntil);
           setData({
@@ -443,6 +495,9 @@ export default function App() {
         if (cancelled) return;
         if (result.status === 'active') {
           setActiveSession(result.auth);
+          setSharedCanManageProducts(Boolean(result.auth.canManageProducts));
+          setSharedCanManageStores(Boolean(result.auth.canManageStores));
+          setSharedOwnerWhatsApp(result.auth.ownerWhatsApp ?? '');
           setSharedValidFrom(result.auth.validFrom);
           setSharedValidUntil(result.auth.validUntil);
           setAuthReady(true);
@@ -511,6 +566,7 @@ export default function App() {
     setLoadingData(true);
     setSharedOwnerId('');
     setSharedCanManageProducts(true);
+    setSharedCanManageStores(true);
 
     const ownerUid = ownerUser.uid;
     const unsubProfile = subscribeUserProfile(
@@ -526,7 +582,8 @@ export default function App() {
           return {...prev, settings};
         });
       },
-      reportSyncFailure
+      reportSyncFailure,
+      (wa) => setOwnerWhatsApp(wa)
     );
 
     const unsubStores = subscribeStores(
@@ -626,10 +683,12 @@ export default function App() {
     const cached = !isOwnerInspectingSession ? loadSharedSessionCache(hash) : null;
     if (cached) {
       setSharedOwnerId(cached.ownerId);
-      setSharedCanManageProducts(cached.auth.canManageProducts);
+      setSharedCanManageProducts(Boolean(cached.auth.canManageProducts));
+      setSharedCanManageStores(Boolean(cached.auth.canManageStores));
+      setSharedOwnerWhatsApp(cached.auth.ownerWhatsApp ?? '');
       setSharedValidFrom(cached.auth.validFrom);
       setSharedValidUntil(cached.auth.validUntil);
-      setActiveStoreId(hash);
+      setActiveStoreId((curr) => curr || hash);
       setLoadingData(false);
     } else {
       setLoadingData(true);
@@ -656,12 +715,15 @@ export default function App() {
       hash,
       (remote) => {
         setSharedOwnerId(remote.ownerId);
-        setSharedCanManageProducts(remote.canManageProducts);
+        setSharedCanManageProducts(Boolean(remote.canManageProducts));
+        setSharedCanManageStores(Boolean(remote.canManageStores));
+        setSharedOwnerWhatsApp(remote.ownerWhatsApp ?? '');
         setSharedValidFrom(remote.validFrom);
         setSharedValidUntil(remote.validUntil);
-        setActiveStoreId(hash);
+        setActiveStoreId((curr) => curr || hash);
         setData((prev) => {
           const existing = prev.stores.find((s) => s.id === hash);
+          const extraStores = prev.stores.filter((s) => s.id !== hash);
           const nameItem = pendingStoreNamesRef.current[hash];
           const productsItem = pendingStoreProductsRef.current[hash];
           return {
@@ -677,6 +739,7 @@ export default function App() {
                     : remote.products,
                 sales: existing?.sales ?? {},
               },
+              ...extraStores,
             ],
           };
         });
@@ -718,6 +781,76 @@ export default function App() {
     };
   }, [isSharedMode, activeSharedHash, isOwnerInspectingSession, markSaved, reportSyncFailure, showToast]);
 
+  // 4C. Extra stores inside an authorized shared session
+  useEffect(() => {
+    if (!isSharedMode || !activeSharedHash || !sharedOwnerId) return;
+    const hash = activeSharedHash;
+    const unsubExtras = subscribeSharedExtraStores(
+      hash,
+      sharedOwnerId,
+      (remoteExtras) => {
+        setData((prev) => {
+          const primary = prev.stores.find((s) => s.id === hash);
+          const prevById = new Map(prev.stores.map((s) => [s.id, s]));
+          const mergedExtras: Store[] = remoteExtras.map((rs) => {
+            const existing = prevById.get(rs.id);
+            const nameItem = pendingStoreNamesRef.current[rs.id];
+            const productsItem = pendingStoreProductsRef.current[rs.id];
+            return {
+              id: rs.id,
+              name: nameItem && nameItem.mode === 'shared' ? nameItem.name : rs.name,
+              products:
+                productsItem && productsItem.mode === 'shared' ? productsItem.products : rs.products,
+              sales: existing?.sales ?? {},
+            };
+          });
+          const nextStores = primary ? [primary, ...mergedExtras] : mergedExtras;
+          return {...prev, stores: nextStores};
+        });
+        setActiveStoreId((curr) =>
+          curr && (curr === hash || remoteExtras.some((rs) => rs.id === curr)) ? curr : hash
+        );
+      },
+      reportSyncFailure
+    );
+    return () => unsubExtras();
+  }, [isSharedMode, activeSharedHash, sharedOwnerId, reportSyncFailure]);
+
+  // 4D. Daily sales listener for currently selected extra store in shared session mode
+  useEffect(() => {
+    if (!isSharedMode || !activeSharedHash || !activeStoreId || activeStoreId === activeSharedHash) {
+      return;
+    }
+    const hash = activeSharedHash;
+    const storeIdCurrent = activeStoreId;
+    const unsubSales = subscribeSharedExtraStoreSales(
+      hash,
+      storeIdCurrent,
+      (remoteSales, hasPendingWrites, fromCache) => {
+        setData((prev) => ({
+          ...prev,
+          stores: prev.stores.map((s) =>
+            s.id === storeIdCurrent
+              ? {
+                  ...s,
+                  sales: mergePendingSales(
+                    remoteSales,
+                    'shared',
+                    storeIdCurrent,
+                    pendingPatchesRef.current
+                  ),
+                }
+              : s
+          ),
+        }));
+        if (hasPendingWrites || (fromCache && !navigator.onLine)) markSaved(true);
+        else markSaved(false);
+      },
+      reportSyncFailure
+    );
+    return () => unsubSales();
+  }, [isSharedMode, activeSharedHash, activeStoreId, markSaved, reportSyncFailure]);
+
   // Mirror localStorage for BOTH owner's personal stores AND delegated shared session
   useEffect(() => {
     if (ownerUser && !isOwnerInspectingSession && !loadingData && data.stores.length > 0) {
@@ -731,6 +864,8 @@ export default function App() {
             ...activeSession,
             storeName: store.name,
             canManageProducts: sharedCanManageProducts,
+            canManageStores: sharedCanManageStores,
+            ...(sharedOwnerWhatsApp ? {ownerWhatsApp: sharedOwnerWhatsApp} : {}),
             weekStart: data.settings.weekStart,
             weekEnd: data.settings.weekEnd,
             ...(sharedValidFrom ? {validFrom: sharedValidFrom} : {}),
@@ -751,6 +886,8 @@ export default function App() {
     activeSession,
     sharedOwnerId,
     sharedCanManageProducts,
+    sharedCanManageStores,
+    sharedOwnerWhatsApp,
     sharedValidFrom,
     sharedValidUntil,
   ]);
@@ -830,6 +967,7 @@ export default function App() {
       pendingPatchesRef.current[patchKey] = {
         mode,
         ownerId: resolvedOwnerId,
+        accessHash: mode === 'shared' ? activeSharedHash : undefined,
         storeOrHash: storeId,
         dateIso: dayKey,
         productId,
@@ -844,16 +982,31 @@ export default function App() {
         delete pendingPatchesRef.current[patchKey];
         if (!pending) return;
 
+        const isExtra =
+          pending.mode === 'shared' &&
+          pending.accessHash &&
+          pending.storeOrHash !== pending.accessHash;
+
         const promise =
           pending.mode === 'shared'
-            ? patchSharedSaleEntryDoc(
-                pending.ownerId,
-                pending.storeOrHash,
-                pending.dateIso,
-                pending.productId,
-                pending.componentId,
-                pending.amount
-              )
+            ? isExtra && pending.accessHash
+              ? patchSharedExtraSaleEntryDoc(
+                  pending.ownerId,
+                  pending.accessHash,
+                  pending.storeOrHash,
+                  pending.dateIso,
+                  pending.productId,
+                  pending.componentId,
+                  pending.amount
+                )
+              : patchSharedSaleEntryDoc(
+                  pending.ownerId,
+                  pending.storeOrHash,
+                  pending.dateIso,
+                  pending.productId,
+                  pending.componentId,
+                  pending.amount
+                )
             : patchSaleEntryDoc(
                 pending.ownerId,
                 pending.storeOrHash,
@@ -866,7 +1019,7 @@ export default function App() {
         void promise.then(() => markSaved(false)).catch(reportSyncFailure);
       }, 650);
     },
-    [isSharedMode, sharedOwnerId, ownerUser, markSaved, reportSyncFailure]
+    [isSharedMode, sharedOwnerId, activeSharedHash, ownerUser, markSaved, reportSyncFailure]
   );
 
   const scheduleStoreNameSync = useCallback(
@@ -877,7 +1030,12 @@ export default function App() {
 
       const existing = storeNameTimersRef.current[storeId];
       if (existing) window.clearTimeout(existing);
-      pendingStoreNamesRef.current[storeId] = {mode, ownerId: resolvedOwnerId, name};
+      pendingStoreNamesRef.current[storeId] = {
+        mode,
+        ownerId: resolvedOwnerId,
+        accessHash: mode === 'shared' ? activeSharedHash : undefined,
+        name,
+      };
       setSavedLabel('Enregistrement en cours…');
 
       storeNameTimersRef.current[storeId] = window.setTimeout(() => {
@@ -886,15 +1044,20 @@ export default function App() {
         delete pendingStoreNamesRef.current[storeId];
         if (!item) return;
 
+        const isExtra =
+          item.mode === 'shared' && item.accessHash && storeId !== item.accessHash;
+
         const p =
           item.mode === 'shared'
-            ? updateSharedStoreNameDoc(storeId, item.name)
+            ? isExtra && item.accessHash
+              ? updateSharedExtraStoreNameDoc(item.accessHash, storeId, item.name)
+              : updateSharedStoreNameDoc(storeId, item.name)
             : updateStoreNameDoc(item.ownerId, storeId, item.name);
 
         void p.then(() => markSaved(false)).catch(reportSyncFailure);
       }, 700);
     },
-    [isSharedMode, sharedOwnerId, ownerUser, markSaved, reportSyncFailure]
+    [isSharedMode, sharedOwnerId, activeSharedHash, ownerUser, markSaved, reportSyncFailure]
   );
 
   const scheduleStoreProductsSync = useCallback(
@@ -905,7 +1068,12 @@ export default function App() {
 
       const existing = storeProductsTimersRef.current[storeId];
       if (existing) window.clearTimeout(existing);
-      pendingStoreProductsRef.current[storeId] = {mode, ownerId: resolvedOwnerId, products};
+      pendingStoreProductsRef.current[storeId] = {
+        mode,
+        ownerId: resolvedOwnerId,
+        accessHash: mode === 'shared' ? activeSharedHash : undefined,
+        products,
+      };
       setSavedLabel('Enregistrement en cours…');
 
       storeProductsTimersRef.current[storeId] = window.setTimeout(() => {
@@ -914,15 +1082,20 @@ export default function App() {
         delete pendingStoreProductsRef.current[storeId];
         if (!item) return;
 
+        const isExtra =
+          item.mode === 'shared' && item.accessHash && storeId !== item.accessHash;
+
         const p =
           item.mode === 'shared'
-            ? updateSharedStoreProductsDoc(storeId, item.products)
+            ? isExtra && item.accessHash
+              ? updateSharedExtraStoreProductsDoc(item.accessHash, storeId, item.products)
+              : updateSharedStoreProductsDoc(storeId, item.products)
             : updateStoreProductsDoc(item.ownerId, storeId, item.products);
 
         void p.then(() => markSaved(false)).catch(reportSyncFailure);
       }, 700);
     },
-    [isSharedMode, sharedOwnerId, ownerUser, markSaved, reportSyncFailure]
+    [isSharedMode, sharedOwnerId, activeSharedHash, ownerUser, markSaved, reportSyncFailure]
   );
 
   const updateStoreById = (
@@ -1002,7 +1175,9 @@ export default function App() {
 
     const p =
       mode === 'shared'
-        ? deleteSharedDaySalesDoc(storeId, dateIso)
+        ? activeSharedHash && storeId !== activeSharedHash
+          ? deleteSharedExtraDaySalesDoc(activeSharedHash, storeId, dateIso)
+          : deleteSharedDaySalesDoc(storeId, dateIso)
         : ownerUser
           ? deleteDaySalesDoc(ownerUser.uid, storeId, dateIso)
           : null;
@@ -1018,8 +1193,21 @@ export default function App() {
   };
 
   const handleAddStore = (name: string) => {
-    if (!canAddMultipleStores || !ownerUser) return;
+    if (!canAddMultipleStores) return;
     const newStore = createStore(name);
+    if (isSharedMode) {
+      if (!activeSharedHash || !sharedOwnerId) return;
+      setData((prev) => ({...prev, stores: [...prev.stores, newStore]}));
+      setActiveStoreId(newStore.id);
+      void createSharedExtraStoreDoc(sharedOwnerId, activeSharedHash, newStore)
+        .then(() => {
+          markSaved(false);
+          showToast(`Boutique « ${newStore.name} » créée`);
+        })
+        .catch(reportSyncFailure);
+      return;
+    }
+    if (!ownerUser) return;
     setData((prev) => ({...prev, stores: [...prev.stores, newStore]}));
     setActiveStoreId(newStore.id);
     void createStoreDoc(ownerUser.uid, newStore)
@@ -1040,13 +1228,29 @@ export default function App() {
   };
 
   const handleRenameStore = (storeId: string, name: string) => {
-    if (!canEditStructure) return;
+    if (!canManageActiveStores) return;
     updateStoreById(storeId, (s) => ({...s, name}));
     scheduleStoreNameSync(storeId, name);
   };
 
   const handleDeleteStore = (storeId: string) => {
-    if (!canAddMultipleStores || !ownerUser || data.stores.length < 2) return;
+    if (!canAddMultipleStores || data.stores.length < 2) return;
+    if (isSharedMode) {
+      if (!activeSharedHash || storeId === activeSharedHash) return;
+      const remaining = data.stores.filter((s) => s.id !== storeId);
+      setData((prev) => ({...prev, stores: remaining}));
+      if (activeStoreId === storeId || !remaining.some((s) => s.id === activeStoreId)) {
+        setActiveStoreId(remaining[0].id);
+      }
+      void deleteSharedExtraStoreDoc(activeSharedHash, storeId)
+        .then(() => {
+          markSaved(false);
+          showToast('Boutique supprimée');
+        })
+        .catch(reportSyncFailure);
+      return;
+    }
+    if (!ownerUser) return;
     const remaining = data.stores.filter((s) => s.id !== storeId);
     setData((prev) => ({...prev, stores: remaining}));
     if (activeStoreId === storeId || !remaining.some((s) => s.id === activeStoreId)) {
@@ -1061,12 +1265,14 @@ export default function App() {
   };
 
   const handleAddSimpleProduct = (name: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts: Product[] = [...activeStore.products, {id: uid(), name, type: 'simple'}];
     updateStoreById(storeId, (s) => ({...s, products: nextProducts}));
     const p = isSharedMode
-      ? updateSharedStoreProductsDoc(storeId, nextProducts)
+      ? activeSharedHash && storeId !== activeSharedHash
+        ? updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts)
+        : updateSharedStoreProductsDoc(storeId, nextProducts)
       : ownerUser
         ? updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts)
         : null;
@@ -1081,7 +1287,7 @@ export default function App() {
   };
 
   const handleAddComposedProduct = (name: string, componentNames: string[]) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts: Product[] = [
       ...activeStore.products,
@@ -1094,7 +1300,9 @@ export default function App() {
     ];
     updateStoreById(storeId, (s) => ({...s, products: nextProducts}));
     const p = isSharedMode
-      ? updateSharedStoreProductsDoc(storeId, nextProducts)
+      ? activeSharedHash && storeId !== activeSharedHash
+        ? updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts)
+        : updateSharedStoreProductsDoc(storeId, nextProducts)
       : ownerUser
         ? updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts)
         : null;
@@ -1109,7 +1317,7 @@ export default function App() {
   };
 
   const handleRenameProduct = (productId: string, name: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts = activeStore.products.map((p) => (p.id === productId ? {...p, name} : p));
     updateStoreById(storeId, (s) => ({...s, products: nextProducts}));
@@ -1117,7 +1325,7 @@ export default function App() {
   };
 
   const handleDeleteProduct = (productId: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts = activeStore.products.filter((p) => p.id !== productId);
     const affectedDates: string[] = [];
@@ -1137,9 +1345,18 @@ export default function App() {
     updateStoreById(storeId, (s) => ({...s, products: nextProducts, sales: nextSales}));
     const tasks: Array<Promise<void>> = [];
     if (isSharedMode) {
-      tasks.push(updateSharedStoreProductsDoc(storeId, nextProducts));
-      for (const dKey of affectedDates) {
-        tasks.push(removeProductFromSharedSaleDoc(storeId, dKey, productId, null));
+      if (activeSharedHash && storeId !== activeSharedHash) {
+        tasks.push(updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts));
+        for (const dKey of affectedDates) {
+          tasks.push(
+            removeProductFromSharedExtraSaleDoc(activeSharedHash, storeId, dKey, productId, null)
+          );
+        }
+      } else {
+        tasks.push(updateSharedStoreProductsDoc(storeId, nextProducts));
+        for (const dKey of affectedDates) {
+          tasks.push(removeProductFromSharedSaleDoc(storeId, dKey, productId, null));
+        }
       }
     } else if (ownerUser) {
       tasks.push(updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts));
@@ -1158,7 +1375,7 @@ export default function App() {
   };
 
   const handleAddComponent = (productId: string, componentName: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts = activeStore.products.map((p) =>
       p.id === productId
@@ -1167,7 +1384,9 @@ export default function App() {
     );
     updateStoreById(storeId, (s) => ({...s, products: nextProducts}));
     const p = isSharedMode
-      ? updateSharedStoreProductsDoc(storeId, nextProducts)
+      ? activeSharedHash && storeId !== activeSharedHash
+        ? updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts)
+        : updateSharedStoreProductsDoc(storeId, nextProducts)
       : ownerUser
         ? updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts)
         : null;
@@ -1177,7 +1396,7 @@ export default function App() {
   };
 
   const handleRenameComponent = (productId: string, componentId: string, name: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts = activeStore.products.map((p) =>
       p.id === productId
@@ -1192,7 +1411,7 @@ export default function App() {
   };
 
   const handleDeleteComponent = (productId: string, componentId: string) => {
-    if (!activeStore || !canEditStructure) return;
+    if (!activeStore || !canManageActiveProducts) return;
     const storeId = activeStore.id;
     const nextProducts = activeStore.products.map((p) =>
       p.id === productId
@@ -1220,9 +1439,24 @@ export default function App() {
     updateStoreById(storeId, (s) => ({...s, products: nextProducts, sales: nextSales}));
     const tasks: Array<Promise<void>> = [];
     if (isSharedMode) {
-      tasks.push(updateSharedStoreProductsDoc(storeId, nextProducts));
-      for (const dKey of affectedDates) {
-        tasks.push(removeProductFromSharedSaleDoc(storeId, dKey, productId, componentId));
+      if (activeSharedHash && storeId !== activeSharedHash) {
+        tasks.push(updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts));
+        for (const dKey of affectedDates) {
+          tasks.push(
+            removeProductFromSharedExtraSaleDoc(
+              activeSharedHash,
+              storeId,
+              dKey,
+              productId,
+              componentId
+            )
+          );
+        }
+      } else {
+        tasks.push(updateSharedStoreProductsDoc(storeId, nextProducts));
+        for (const dKey of affectedDates) {
+          tasks.push(removeProductFromSharedSaleDoc(storeId, dKey, productId, componentId));
+        }
       }
     } else if (ownerUser) {
       tasks.push(updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts));
@@ -1253,11 +1487,16 @@ export default function App() {
   const handleExportFullBackup = async (): Promise<AlimentationData> => {
     await flushAllPendingWrites();
     if (isOwnerInspectingSession && inspectedSession && activeStore) {
-      const storeFull = await fetchSharedStoreSnapshotForExport(inspectedSession.accessHash, {
-        id: activeStore.id,
-        name: activeStore.name,
-        products: activeStore.products,
-      });
+      const isExtra = activeStore.id !== inspectedSession.accessHash;
+      const storeFull = await fetchSharedStoreSnapshotForExport(
+        inspectedSession.accessHash,
+        {
+          id: activeStore.id,
+          name: activeStore.name,
+          products: activeStore.products,
+        },
+        isExtra
+      );
       return {version: 1, stores: [storeFull], settings: data.settings};
     }
     if (!ownerUser) return data;
@@ -1302,6 +1541,7 @@ export default function App() {
     displayCode: string;
     securityKey: string;
     canManageProducts: boolean;
+    canManageStores: boolean;
     copyFromStoreId: string;
     validFrom?: string;
     validUntil?: string;
@@ -1316,6 +1556,8 @@ export default function App() {
       displayCode: params.displayCode,
       securityKey: params.securityKey,
       canManageProducts: params.canManageProducts,
+      canManageStores: params.canManageStores,
+      ownerWhatsApp,
       initialProducts: sourceStore?.products,
       weekStart: data.settings.weekStart,
       weekEnd: data.settings.weekEnd,
@@ -1323,6 +1565,13 @@ export default function App() {
       validUntil: params.validUntil,
     });
     showToast('Session créée');
+  };
+
+  const handleSaveOwnerWhatsApp = async (phone: string) => {
+    if (!ownerUser) return;
+    const saved = await updateOwnerWhatsAppNumber(ownerUser.uid, ownerSessions, phone);
+    setOwnerWhatsApp(saved);
+    showToast(saved ? 'WhatsApp enregistré' : 'WhatsApp retiré');
   };
 
   const handleOpenSession = async (session: OwnerSessionRecord) => {
@@ -1355,8 +1604,17 @@ export default function App() {
     allowed: boolean
   ) => {
     if (!ownerUser) return;
-    await updateSessionPermissions(ownerUser.uid, session, allowed);
-    showToast(allowed ? 'Gestion des articles autorisée' : 'Saisie seule activée');
+    await updateSessionPermissions(ownerUser.uid, session, {canManageProducts: allowed});
+    showToast(allowed ? 'Gestion des produits autorisée' : 'Modification des produits retirée');
+  };
+
+  const handleToggleSessionManageStores = async (
+    session: OwnerSessionRecord,
+    allowed: boolean
+  ) => {
+    if (!ownerUser) return;
+    await updateSessionPermissions(ownerUser.uid, session, {canManageStores: allowed});
+    showToast(allowed ? 'Ajout de boutiques autorisé' : 'Ajout de boutiques retiré');
   };
 
   const handleUpdateSessionValidity = async (
@@ -1624,6 +1882,43 @@ export default function App() {
                       </div>
                     )}
 
+                    {/* Contacter Lys Sarcey — right after Période valide */}
+                    {(() => {
+                      const waUrl = buildWhatsAppUrl(sharedOwnerWhatsApp, activeSession?.label);
+                      const emailUrl = buildEmailUrl(activeSession?.label);
+                      return (
+                        <div className="mt-3 rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#52655a]">
+                            Contacter {DEVELOPER_NAME}
+                          </p>
+                          <div className="mt-2 flex flex-col gap-1.5">
+                            {waUrl ? (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg bg-[#075b35] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#064b2d]"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                                WhatsApp
+                              </a>
+                            ) : (
+                              <p className="rounded-lg border border-dashed border-[#cbd9ce] bg-white px-2.5 py-1.5 text-center text-[11px] text-[#64786c]">
+                                Numéro WhatsApp non encore configuré
+                              </p>
+                            )}
+                            <a
+                              href={emailUrl}
+                              className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-[#cbd9ce] bg-white px-3 text-xs font-semibold text-[#14231b] transition-colors hover:bg-[#eaf6ef]"
+                            >
+                              <Mail className="h-3.5 w-3.5 text-[#075b35]" aria-hidden="true" />
+                              Email · {DEVELOPER_EMAIL}
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     <div className="mt-3 flex flex-col gap-2">
                       <div className="flex justify-stretch [&>button]:w-full [&>button]:justify-center">
                         <PWAInstallButton />
@@ -1725,7 +2020,7 @@ export default function App() {
                   </p>
                 </div>
 
-                {activeStore && !isSharedMode && (
+                {activeStore && (data.stores.length > 1 || canAddMultipleStores) && (
                   <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                     <select
                       value={activeStore.id}
@@ -1739,14 +2034,16 @@ export default function App() {
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => setAddStoreOpen(true)}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-white/15 px-3.5 text-sm font-medium text-white backdrop-blur-xs transition-colors hover:bg-white/25 cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                      Boutique
-                    </button>
+                    {canAddMultipleStores && (
+                      <button
+                        type="button"
+                        onClick={() => setAddStoreOpen(true)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-white/15 px-3.5 text-sm font-medium text-white backdrop-blur-xs transition-colors hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        Boutique
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1821,6 +2118,9 @@ export default function App() {
                     <ManageView
                       stores={data.stores}
                       activeStore={activeStore}
+                      canManageStores={canManageActiveStores}
+                      canManageProducts={canManageActiveProducts}
+                      undeletableStoreId={isSharedMode ? activeSharedHash : undefined}
                       onSelectStore={(id) => {
                         setActiveStoreId(id);
                         showToast('Boutique sélectionnée');
@@ -2023,10 +2323,13 @@ export default function App() {
                   sessions={ownerSessions}
                   ownerStores={ownerStoresCache}
                   activeSessionId={inspectedSession?.id ?? null}
+                  ownerWhatsApp={ownerWhatsApp}
+                  onSaveWhatsApp={handleSaveOwnerWhatsApp}
                   onCreateSession={handleCreateSession}
                   onOpenSession={(s) => void handleOpenSession(s)}
                   onToggleActive={handleToggleSessionActive}
                   onToggleManageProducts={handleToggleSessionManageProducts}
+                  onToggleManageStores={handleToggleSessionManageStores}
                   onUpdateValidity={handleUpdateSessionValidity}
                   onRotateCredentials={handleRotateSession}
                   onDeleteSession={handleDeleteSession}

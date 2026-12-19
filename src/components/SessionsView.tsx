@@ -7,14 +7,22 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Mail,
+  MessageCircle,
   Plus,
   Power,
   RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
-import {useMemo, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import type {OwnerSessionRecord, Store} from '../types/alimentation';
+import {
+  COUNTRY_DIAL_CODES,
+  DEVELOPER_EMAIL,
+  sanitizeWhatsAppDigits,
+  splitPhoneByDialCode,
+} from '../utils/contactInfo';
 import {generateSecurityKey, normalizeSessionCode} from '../utils/sessionCrypto';
 import {
   computeUsableDays,
@@ -28,11 +36,14 @@ interface SessionsViewProps {
   sessions: OwnerSessionRecord[];
   ownerStores: Store[];
   activeSessionId: string | null;
+  ownerWhatsApp: string;
+  onSaveWhatsApp: (phone: string) => Promise<void>;
   onCreateSession: (params: {
     label: string;
     displayCode: string;
     securityKey: string;
     canManageProducts: boolean;
+    canManageStores: boolean;
     copyFromStoreId: string;
     validFrom?: string;
     validUntil?: string;
@@ -40,6 +51,7 @@ interface SessionsViewProps {
   onOpenSession: (session: OwnerSessionRecord) => void;
   onToggleActive: (session: OwnerSessionRecord, active: boolean) => Promise<void>;
   onToggleManageProducts: (session: OwnerSessionRecord, allowed: boolean) => Promise<void>;
+  onToggleManageStores: (session: OwnerSessionRecord, allowed: boolean) => Promise<void>;
   onUpdateValidity: (
     session: OwnerSessionRecord,
     validFrom?: string,
@@ -58,19 +70,35 @@ export function SessionsView({
   sessions,
   ownerStores,
   activeSessionId,
+  ownerWhatsApp,
+  onSaveWhatsApp,
   onCreateSession,
   onOpenSession,
   onToggleActive,
   onToggleManageProducts,
+  onToggleManageStores,
   onUpdateValidity,
   onRotateCredentials,
   onDeleteSession,
 }: SessionsViewProps) {
+  // WhatsApp contact state
+  const [waDialCode, setWaDialCode] = useState(() => splitPhoneByDialCode(ownerWhatsApp).dialCode);
+  const [waLocal, setWaLocal] = useState(() => splitPhoneByDialCode(ownerWhatsApp).localNumber);
+  const [savingWa, setSavingWa] = useState(false);
+  const [waStatus, setWaStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    const parsed = splitPhoneByDialCode(ownerWhatsApp);
+    setWaDialCode(parsed.dialCode);
+    setWaLocal(parsed.localNumber);
+  }, [ownerWhatsApp]);
+
   // Create form state
   const [label, setLabel] = useState('');
   const [displayCode, setDisplayCode] = useState('');
   const [securityKey, setSecurityKey] = useState(() => generateSecurityKey());
   const [canManageProducts, setCanManageProducts] = useState(false);
+  const [canManageStores, setCanManageStores] = useState(false);
   const [copyFromStoreId, setCopyFromStoreId] = useState('default');
   const [validFrom, setValidFrom] = useState('');
   const [validUntil, setValidUntil] = useState('');
@@ -168,6 +196,7 @@ export function SessionsView({
         displayCode: displayCode.trim(),
         securityKey: securityKey.trim(),
         canManageProducts,
+        canManageStores,
         copyFromStoreId,
         validFrom: validFrom || undefined,
         validUntil: validUntil || undefined,
@@ -177,6 +206,7 @@ export function SessionsView({
       setDisplayCode('');
       setSecurityKey(generateSecurityKey());
       setCanManageProducts(false);
+      setCanManageStores(false);
       setCopyFromStoreId('default');
       setValidFrom('');
       setValidUntil('');
@@ -184,6 +214,41 @@ export function SessionsView({
       setFormError(err instanceof Error ? err.message : 'Impossible de créer la session.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSaveWhatsApp = async (e: FormEvent) => {
+    e.preventDefault();
+    setWaStatus(null);
+    const localDigits = sanitizeWhatsAppDigits(waLocal);
+    if (!localDigits) {
+      setSavingWa(true);
+      try {
+        await onSaveWhatsApp('');
+        setWaStatus('Numéro WhatsApp retiré.');
+      } catch (err) {
+        setWaStatus(err instanceof Error ? err.message : 'Impossible d’enregistrer le numéro.');
+      } finally {
+        setSavingWa(false);
+      }
+      return;
+    }
+
+    const fullDigits = sanitizeWhatsAppDigits(
+      waDialCode ? `${waDialCode}${localDigits}` : localDigits
+    );
+    if (fullDigits.length < 7) {
+      setWaStatus('Numéro trop court. Sélectionnez un indicatif et vérifiez votre numéro.');
+      return;
+    }
+    setSavingWa(true);
+    try {
+      await onSaveWhatsApp(fullDigits);
+      setWaStatus('Numéro WhatsApp enregistré pour toutes vos sessions.');
+    } catch (err) {
+      setWaStatus(err instanceof Error ? err.message : 'Impossible d’enregistrer le numéro.');
+    } finally {
+      setSavingWa(false);
     }
   };
 
@@ -314,6 +379,90 @@ export function SessionsView({
           </button>
         </div>
       )}
+
+      {/* Owner contact info shown to session holders */}
+      <form
+        onSubmit={handleSaveWhatsApp}
+        className="rounded-xl border border-[#dce8df] bg-white p-4 space-y-2.5"
+      >
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs font-semibold text-[#14231b]">
+            Contact affiché dans le menu des sessions (« Contacter Lys Sarcey »)
+          </p>
+          <span className="inline-flex items-center gap-1.5 text-xs text-[#52655a]">
+            <Mail className="h-3.5 w-3.5 text-[#075b35]" aria-hidden="true" />
+            <span>{DEVELOPER_EMAIL}</span>
+          </span>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-1 flex-col gap-2 sm:flex-row">
+            <select
+              aria-label="Indicatif pays WhatsApp"
+              value={waDialCode}
+              onChange={(e) => setWaDialCode(e.target.value)}
+              className="min-h-[40px] w-full shrink-0 rounded-lg border border-[#cbd9ce] bg-[#f8fbf9] px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 sm:w-52"
+            >
+              <option value="">Indicatif pays…</option>
+              {COUNTRY_DIAL_CODES.map((item) => (
+                <option key={item.iso} value={item.dial}>
+                  {item.country} ({item.dial})
+                </option>
+              ))}
+            </select>
+            <div className="relative flex-1">
+              <MessageCircle
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#075b35]"
+                aria-hidden="true"
+              />
+              <input
+                type="tel"
+                value={waLocal}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val.trim().startsWith('+') || val.trim().startsWith('00')) {
+                    const parsed = splitPhoneByDialCode(val);
+                    if (parsed.dialCode) {
+                      setWaDialCode(parsed.dialCode);
+                      setWaLocal(parsed.localNumber);
+                      return;
+                    }
+                  }
+                  setWaLocal(val);
+                }}
+                placeholder="Numéro de téléphone"
+                className="min-h-[40px] w-full rounded-lg border border-[#cbd9ce] bg-[#f8fbf9] pl-9 pr-3 text-sm text-[#14231b] placeholder:text-[#74877c] focus:border-[#075b35] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={savingWa}
+            className="min-h-[40px] shrink-0 rounded-lg bg-[#075b35] px-4 text-xs font-semibold text-white hover:bg-[#064b2d] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+          >
+            {savingWa ? 'Enregistrement…' : 'Enregistrer WhatsApp'}
+          </button>
+        </div>
+        {sanitizeWhatsAppDigits(waLocal) && (
+          <p className="text-[11px] text-[#52655a] tabular-nums">
+            Lien généré :{' '}
+            <span className="font-mono font-semibold text-[#14231b]">
+              +{sanitizeWhatsAppDigits(waDialCode ? `${waDialCode}${waLocal}` : waLocal)}
+            </span>
+          </p>
+        )}
+        {waStatus && (
+          <p
+            role="status"
+            className={`text-xs font-medium ${
+              waStatus.includes('court') || waStatus.includes('Impossible')
+                ? 'text-[#b42318]'
+                : 'text-[#075b35]'
+            }`}
+          >
+            {waStatus}
+          </p>
+        )}
+      </form>
 
       {/* Create session card */}
       <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
@@ -481,21 +630,33 @@ export function SessionsView({
             </div>
           </div>
 
-          <div className="md:col-span-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <label className="flex items-center gap-2.5 text-sm text-[#33483c] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={canManageProducts}
-                onChange={(e) => setCanManageProducts(e.target.checked)}
-                className="h-4 w-4 rounded border-[#cbd9ce] accent-[#075b35]"
-              />
-              <span>Autoriser cette session à modifier les articles et le nom</span>
-            </label>
+          <div className="md:col-span-2 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#33483c]">Autorisations de la session</p>
+              <label className="flex items-center gap-2.5 text-sm text-[#33483c] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={canManageProducts}
+                  onChange={(e) => setCanManageProducts(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#cbd9ce] accent-[#075b35]"
+                />
+                <span>Modifier les noms des produits et en ajouter</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-sm text-[#33483c] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={canManageStores}
+                  onChange={(e) => setCanManageStores(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#cbd9ce] accent-[#075b35]"
+                />
+                <span>Ajouter et renommer des boutiques</span>
+              </label>
+            </div>
 
             <button
               type="submit"
               disabled={creating}
-              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#075b35] px-5 text-sm font-semibold text-white hover:bg-[#064b2d] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-[#075b35] px-5 text-sm font-semibold text-white hover:bg-[#064b2d] disabled:opacity-60 cursor-pointer whitespace-nowrap lg:self-end"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               {creating ? 'Création…' : 'Créer la session'}
@@ -644,22 +805,40 @@ export function SessionsView({
                         )}
                       </div>
 
-                      <label className="inline-flex items-center gap-2 pt-1 text-xs text-[#4e6156] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          disabled={isBusy}
-                          checked={session.canManageProducts}
-                          onChange={(e) => {
-                            const next = e.target.checked;
-                            setBusyId(session.id);
-                            void onToggleManageProducts(session, next).finally(() =>
-                              setBusyId(null)
-                            );
-                          }}
-                          className="h-3.5 w-3.5 rounded border-[#cbd9ce] accent-[#075b35]"
-                        />
-                        <span>Peut modifier les articles et le nom de la boutique</span>
-                      </label>
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        <label className="inline-flex items-center gap-2 text-xs text-[#4e6156] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            disabled={isBusy}
+                            checked={session.canManageProducts}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setBusyId(session.id);
+                              void onToggleManageProducts(session, next).finally(() =>
+                                setBusyId(null)
+                              );
+                            }}
+                            className="h-3.5 w-3.5 rounded border-[#cbd9ce] accent-[#075b35]"
+                          />
+                          <span>Modifier les noms des produits et en ajouter</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 text-xs text-[#4e6156] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            disabled={isBusy}
+                            checked={session.canManageStores}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setBusyId(session.id);
+                              void onToggleManageStores(session, next).finally(() =>
+                                setBusyId(null)
+                              );
+                            }}
+                            className="h-3.5 w-3.5 rounded border-[#cbd9ce] accent-[#075b35]"
+                          />
+                          <span>Ajouter et renommer des boutiques</span>
+                        </label>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">

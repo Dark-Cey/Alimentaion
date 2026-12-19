@@ -32,6 +32,7 @@ import {
   normalizeSessionCode,
 } from '../utils/sessionCrypto';
 import {createStore, uid as makeUid} from '../utils/storage';
+import {sanitizeWhatsAppDigits} from '../utils/contactInfo';
 
 const MAX_STORE_NAME = 100;
 const MAX_PRODUCTS = 150;
@@ -85,6 +86,7 @@ export function subscribeOwnerSessions(
           label: typeof raw.label === 'string' ? raw.label : 'Session',
           active: Boolean(raw.active),
           canManageProducts: Boolean(raw.canManageProducts),
+          canManageStores: Boolean(raw.canManageStores),
           ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
             ? {validFrom: raw.validFrom}
             : {}),
@@ -111,6 +113,8 @@ export interface CreateSessionParams {
   displayCode: string;
   securityKey: string;
   canManageProducts: boolean;
+  canManageStores: boolean;
+  ownerWhatsApp?: string;
   initialProducts?: Product[];
   weekStart?: number;
   weekEnd?: number;
@@ -176,6 +180,8 @@ export async function createOwnerSession(
     ...(cleanValidUntil ? {validUntil: cleanValidUntil} : {}),
   };
 
+  const cleanWhatsApp = sanitizeWhatsAppDigits(params.ownerWhatsApp);
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'users', ownerUid, 'sessions', sessionId), {
@@ -187,6 +193,7 @@ export async function createOwnerSession(
       label: cleanLabel,
       active: true,
       canManageProducts: Boolean(params.canManageProducts),
+      canManageStores: Boolean(params.canManageStores),
       ...validityFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -200,6 +207,8 @@ export async function createOwnerSession(
       products: baseProducts,
       active: true,
       canManageProducts: Boolean(params.canManageProducts),
+      canManageStores: Boolean(params.canManageStores),
+      ...(cleanWhatsApp ? {ownerWhatsApp: cleanWhatsApp} : {}),
       weekStart: ws,
       weekEnd: we,
       ...validityFields,
@@ -218,6 +227,7 @@ export async function createOwnerSession(
       label: cleanLabel,
       active: true,
       canManageProducts: Boolean(params.canManageProducts),
+      canManageStores: Boolean(params.canManageStores),
       ...validityFields,
     };
   } catch (error) {
@@ -250,20 +260,55 @@ export async function toggleSessionActive(
 export async function updateSessionPermissions(
   ownerUid: string,
   session: OwnerSessionRecord,
-  canManageProducts: boolean
+  permissions: {canManageProducts?: boolean; canManageStores?: boolean}
 ): Promise<void> {
   const path = `users/${ownerUid}/sessions/${session.id}`;
+  const patch: Record<string, unknown> = {updatedAt: serverTimestamp()};
+  if (typeof permissions.canManageProducts === 'boolean') {
+    patch.canManageProducts = permissions.canManageProducts;
+  }
+  if (typeof permissions.canManageStores === 'boolean') {
+    patch.canManageStores = permissions.canManageStores;
+  }
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'users', ownerUid, 'sessions', session.id), {
-      canManageProducts,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'sharedStores', session.accessHash), {
-      canManageProducts,
-      updatedAt: serverTimestamp(),
-    });
+    batch.update(doc(db, 'users', ownerUid, 'sessions', session.id), patch);
+    batch.update(doc(db, 'sharedStores', session.accessHash), patch);
     await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateOwnerWhatsAppNumber(
+  ownerUid: string,
+  sessions: OwnerSessionRecord[],
+  rawPhone: string
+): Promise<string> {
+  const cleanDigits = sanitizeWhatsAppDigits(rawPhone);
+  const path = `users/${ownerUid}`;
+  try {
+    await updateDoc(doc(db, 'users', ownerUid), {
+      whatsappNumber: cleanDigits ? cleanDigits : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const validHashes = sessions
+      .map((s) => s.accessHash)
+      .filter((h) => HEX64_RE.test(h));
+
+    for (let i = 0; i < validHashes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const h of validHashes.slice(i, i + 400)) {
+        batch.update(doc(db, 'sharedStores', h), {
+          ownerWhatsApp: cleanDigits ? cleanDigits : deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    return cleanDigits;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -355,6 +400,14 @@ export async function rotateSessionCredentials(
     const oldSalesSnap = await getDocs(
       query(collection(db, `sharedStores/${oldHash}/dailySales`), limit(366))
     );
+    const oldExtraStoresSnap = await getDocs(
+      query(collection(db, `sharedStores/${oldHash}/extraStores`), limit(50))
+    );
+
+    const oldWhatsApp =
+      typeof oldData.ownerWhatsApp === 'string' && oldData.ownerWhatsApp.trim()
+        ? sanitizeWhatsAppDigits(oldData.ownerWhatsApp)
+        : '';
 
     // 1. Create new sharedStore + copy sales in chunks
     const createBatch = writeBatch(db);
@@ -367,6 +420,8 @@ export async function rotateSessionCredentials(
       products: Array.isArray(oldData.products) ? sanitizeProducts(oldData.products as Product[]) : [],
       active: session.active,
       canManageProducts: session.canManageProducts,
+      canManageStores: session.canManageStores,
+      ...(oldWhatsApp ? {ownerWhatsApp: oldWhatsApp} : {}),
       weekStart: Number.isInteger(oldData.weekStart) ? oldData.weekStart : 1,
       weekEnd: Number.isInteger(oldData.weekEnd) ? oldData.weekEnd : 0,
       ...(session.validFrom ? {validFrom: session.validFrom} : {}),
@@ -392,6 +447,41 @@ export async function rotateSessionCredentials(
         }
       }
       await b.commit();
+    }
+
+    // 1b. Copy any extra stores and their daily sales
+    for (const extraDoc of oldExtraStoresSnap.docs) {
+      const ex = extraDoc.data();
+      const extraId = sanitizeId(extraDoc.id);
+      const exBatch = writeBatch(db);
+      exBatch.set(doc(db, 'sharedStores', newHash, 'extraStores', extraId), {
+        ownerId: ownerUid,
+        name: typeof ex.name === 'string' && ex.name.trim() ? ex.name.trim().slice(0, MAX_STORE_NAME) : 'Boutique',
+        products: Array.isArray(ex.products) ? sanitizeProducts(ex.products as Product[]) : [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await exBatch.commit();
+
+      const exSalesSnap = await getDocs(
+        query(collection(db, `sharedStores/${oldHash}/extraStores/${extraDoc.id}/dailySales`), limit(366))
+      );
+      for (let i = 0; i < exSalesSnap.docs.length; i += 350) {
+        const sb = writeBatch(db);
+        for (const sd of exSalesSnap.docs.slice(i, i + 350)) {
+          const entry = sd.data();
+          if (DATE_ISO_RE.test(sd.id) && entry?.entries && typeof entry.entries === 'object') {
+            sb.set(doc(db, 'sharedStores', newHash, 'extraStores', extraId, 'dailySales', sd.id), {
+              ownerId: ownerUid,
+              storeId: extraId,
+              date: sd.id,
+              entries: entry.entries,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await sb.commit();
+      }
     }
 
     // 2. Immediately revoke old hash & update private session record
@@ -429,6 +519,22 @@ export async function deleteOwnerSession(
 ): Promise<void> {
   const path = `users/${ownerUid}/sessions/${session.id}`;
   try {
+    const extraStoresSnap = await getDocs(
+      query(collection(db, `sharedStores/${session.accessHash}/extraStores`), limit(50))
+    );
+    for (const extraDoc of extraStoresSnap.docs) {
+      const exSalesSnap = await getDocs(
+        query(collection(db, `sharedStores/${session.accessHash}/extraStores/${extraDoc.id}/dailySales`), limit(366))
+      );
+      for (let i = 0; i < exSalesSnap.docs.length; i += 350) {
+        const b = writeBatch(db);
+        for (const d of exSalesSnap.docs.slice(i, i + 350)) {
+          b.delete(d.ref);
+        }
+        await b.commit();
+      }
+      await deleteDoc(extraDoc.ref);
+    }
     const salesSnap = await getDocs(
       query(collection(db, `sharedStores/${session.accessHash}/dailySales`), limit(366))
     );
@@ -478,6 +584,10 @@ export async function verifySessionStatusByHash(
         label: typeof raw.label === 'string' ? raw.label : 'Session',
         storeName: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Boutique',
         canManageProducts: Boolean(raw.canManageProducts),
+        canManageStores: Boolean(raw.canManageStores),
+        ...(typeof raw.ownerWhatsApp === 'string' && raw.ownerWhatsApp.trim()
+          ? {ownerWhatsApp: raw.ownerWhatsApp.trim()}
+          : {}),
         weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
         weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
         ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
@@ -525,6 +635,8 @@ export interface SharedStoreSnapshot {
   products: Product[];
   active: boolean;
   canManageProducts: boolean;
+  canManageStores: boolean;
+  ownerWhatsApp?: string;
   weekStart: number;
   weekEnd: number;
   validFrom?: string;
@@ -560,6 +672,10 @@ export function subscribeSharedStore(
           products: Array.isArray(raw.products) ? (raw.products as Product[]) : [],
           active: raw.active === true,
           canManageProducts: Boolean(raw.canManageProducts),
+          canManageStores: Boolean(raw.canManageStores),
+          ...(typeof raw.ownerWhatsApp === 'string' && raw.ownerWhatsApp.trim()
+            ? {ownerWhatsApp: raw.ownerWhatsApp.trim()}
+            : {}),
           weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
           weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
           ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
@@ -796,11 +912,15 @@ export async function updateSharedStoreWeekSettingsDoc(
 
 export async function fetchSharedStoreSnapshotForExport(
   accessHash: string,
-  storeMeta: Omit<Store, 'sales'>
+  storeMeta: Omit<Store, 'sales'>,
+  isExtraStore = false
 ): Promise<Store> {
-  const salesPath = `sharedStores/${accessHash}/dailySales`;
+  const salesPath = isExtraStore
+    ? `sharedStores/${accessHash}/extraStores/${storeMeta.id}/dailySales`
+    : `sharedStores/${accessHash}/dailySales`;
+  const expectedStoreId = isExtraStore ? storeMeta.id : accessHash;
   try {
-    const q = query(collection(db, salesPath), where('storeId', '==', accessHash), limit(366));
+    const q = query(collection(db, salesPath), where('storeId', '==', expectedStoreId), limit(366));
     const snap = await getDocs(q);
     const sales: Record<string, DaySales> = {};
     for (const d of snap.docs) {
@@ -812,5 +932,280 @@ export async function fetchSharedStoreSnapshotForExport(
     return {...storeMeta, sales};
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, salesPath);
+  }
+}
+
+export function subscribeSharedExtraStores(
+  accessHash: string,
+  ownerId: string,
+  onStores: (stores: Array<Omit<Store, 'sales'>>, fromCache: boolean) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `sharedStores/${accessHash}/extraStores`;
+  const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(50));
+  return onSnapshot(
+    q,
+    {includeMetadataChanges: true},
+    (snapshot) => {
+      const items = snapshot.docs.map((storeDoc) => {
+        const sd = storeDoc.data();
+        return {
+          id: storeDoc.id,
+          name: typeof sd.name === 'string' && sd.name.trim() ? sd.name.trim() : 'Boutique',
+          products: Array.isArray(sd.products) ? (sd.products as Product[]) : [],
+        };
+      });
+      onStores(items, snapshot.metadata.fromCache);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export function subscribeSharedExtraStoreSales(
+  accessHash: string,
+  storeId: string,
+  onSales: (sales: Record<string, DaySales>, hasPendingWrites: boolean, fromCache: boolean) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}/dailySales`;
+  const q = query(collection(db, path), where('storeId', '==', storeId), limit(366));
+  return onSnapshot(
+    q,
+    {includeMetadataChanges: true},
+    (snapshot) => {
+      const sales: Record<string, DaySales> = {};
+      for (const d of snapshot.docs) {
+        const entry = d.data();
+        if (entry?.entries && typeof entry.entries === 'object') {
+          sales[d.id] = entry.entries as DaySales;
+        }
+      }
+      onSales(sales, snapshot.metadata.hasPendingWrites, snapshot.metadata.fromCache);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function createSharedExtraStoreDoc(
+  ownerId: string,
+  accessHash: string,
+  store: Store
+): Promise<void> {
+  const cleanId = sanitizeId(store.id);
+  const path = `sharedStores/${accessHash}/extraStores/${cleanId}`;
+  try {
+    await setDoc(doc(db, 'sharedStores', accessHash, 'extraStores', cleanId), {
+      ownerId,
+      name: (store.name || 'Boutique').trim().slice(0, MAX_STORE_NAME) || 'Boutique',
+      products: sanitizeProducts(store.products),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSharedExtraStoreNameDoc(
+  accessHash: string,
+  storeId: string,
+  name: string
+): Promise<void> {
+  const cleanName = name.trim().slice(0, MAX_STORE_NAME) || 'Boutique';
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}`;
+  try {
+    await updateDoc(doc(db, 'sharedStores', accessHash, 'extraStores', storeId), {
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSharedExtraStoreProductsDoc(
+  accessHash: string,
+  storeId: string,
+  products: Product[]
+): Promise<void> {
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}`;
+  try {
+    await updateDoc(doc(db, 'sharedStores', accessHash, 'extraStores', storeId), {
+      products: sanitizeProducts(products),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSharedExtraStoreDoc(
+  accessHash: string,
+  storeId: string
+): Promise<void> {
+  const salesPath = `sharedStores/${accessHash}/extraStores/${storeId}/dailySales`;
+  const storePath = `sharedStores/${accessHash}/extraStores/${storeId}`;
+  try {
+    const salesQuery = query(
+      collection(db, salesPath),
+      where('storeId', '==', storeId),
+      limit(366)
+    );
+    const salesSnap = await getDocs(salesQuery);
+    for (let i = 0; i < salesSnap.docs.length; i += 350) {
+      const batch = writeBatch(db);
+      for (const d of salesSnap.docs.slice(i, i + 350)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'sharedStores', accessHash, 'extraStores', storeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, storePath);
+  }
+}
+
+export async function patchSharedExtraSaleEntryDoc(
+  ownerId: string,
+  accessHash: string,
+  storeId: string,
+  dateIso: string,
+  productId: string,
+  componentId: string | null,
+  amount: number
+): Promise<void> {
+  if (!DATE_ISO_RE.test(dateIso) || !HEX64_RE.test(accessHash)) return;
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}/dailySales/${dateIso}`;
+  const ref = doc(db, 'sharedStores', accessHash, 'extraStores', storeId, 'dailySales', dateIso);
+  const rounded = Math.max(0, Math.round(Number(amount) || 0));
+  const targetPath = componentId
+    ? new FieldPath('entries', productId, componentId)
+    : new FieldPath('entries', productId);
+  const targetValue = rounded > 0 ? rounded : deleteField();
+
+  let op: OperationType = OperationType.GET;
+  try {
+    let exists = false;
+    let offlineUnknown = false;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        exists = (await getDocFromCache(ref)).exists();
+      } catch {
+        offlineUnknown = true;
+      }
+    } else {
+      try {
+        exists = (await getDoc(ref)).exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            exists = (await getDocFromCache(ref)).exists();
+          } catch {
+            offlineUnknown = true;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+
+    if (!exists || offlineUnknown) {
+      if (rounded <= 0) return;
+      op = OperationType.CREATE;
+      const initialEntries: DaySales = componentId
+        ? {[productId]: {[componentId]: rounded}}
+        : {[productId]: rounded};
+      await setDoc(
+        ref,
+        {
+          ownerId,
+          storeId,
+          date: dateIso,
+          entries: initialEntries,
+          updatedAt: serverTimestamp(),
+        },
+        {merge: true}
+      );
+      return;
+    }
+
+    op = OperationType.UPDATE;
+    await updateDoc(ref, targetPath, targetValue, new FieldPath('updatedAt'), serverTimestamp());
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
+    handleFirestoreError(error, op, path);
+  }
+}
+
+export async function removeProductFromSharedExtraSaleDoc(
+  accessHash: string,
+  storeId: string,
+  dateIso: string,
+  productId: string,
+  componentId: string | null
+): Promise<void> {
+  if (!DATE_ISO_RE.test(dateIso) || !HEX64_RE.test(accessHash)) return;
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}/dailySales/${dateIso}`;
+  const ref = doc(db, 'sharedStores', accessHash, 'extraStores', storeId, 'dailySales', dateIso);
+  const targetPath = componentId
+    ? new FieldPath('entries', productId, componentId)
+    : new FieldPath('entries', productId);
+  let op: OperationType = OperationType.GET;
+  try {
+    let exists = false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        exists = (await getDocFromCache(ref)).exists();
+      } catch {
+        return;
+      }
+    } else {
+      try {
+        exists = (await getDoc(ref)).exists();
+      } catch (readErr) {
+        if (isOfflineFirestoreError(readErr)) {
+          try {
+            exists = (await getDocFromCache(ref)).exists();
+          } catch {
+            return;
+          }
+        } else {
+          throw readErr;
+        }
+      }
+    }
+    if (!exists) return;
+    op = OperationType.UPDATE;
+    await updateDoc(ref, targetPath, deleteField(), new FieldPath('updatedAt'), serverTimestamp());
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
+    handleFirestoreError(error, op, path);
+  }
+}
+
+export async function deleteSharedExtraDaySalesDoc(
+  accessHash: string,
+  storeId: string,
+  dateIso: string
+): Promise<void> {
+  if (!DATE_ISO_RE.test(dateIso) || !HEX64_RE.test(accessHash)) return;
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}/dailySales/${dateIso}`;
+  try {
+    await deleteDoc(doc(db, 'sharedStores', accessHash, 'extraStores', storeId, 'dailySales', dateIso));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

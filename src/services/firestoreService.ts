@@ -174,7 +174,8 @@ export async function ensureInitialStore(uid: string): Promise<Store> {
 export function subscribeUserProfile(
   uid: string,
   onSettings: (settings: AppSettings) => void,
-  onError: (err: unknown) => void
+  onError: (err: unknown) => void,
+  onWhatsApp?: (whatsappNumber: string) => void
 ): Unsubscribe {
   const path = `users/${uid}`;
   return onSnapshot(
@@ -188,6 +189,9 @@ export function subscribeUserProfile(
         weekStart: Number.isInteger(ws) && ws >= 0 && ws <= 6 ? ws : 1,
         weekEnd: Number.isInteger(we) && we >= 0 && we <= 6 ? we : 0,
       });
+      if (onWhatsApp) {
+        onWhatsApp(typeof raw.whatsappNumber === 'string' ? raw.whatsappNumber : '');
+      }
     },
     (error) => {
       try {

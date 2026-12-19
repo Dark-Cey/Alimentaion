@@ -30,6 +30,11 @@
           "maxLength": 500,
           "description": "URL de la photo de profil Google (optionnelle)."
         },
+        "whatsappNumber": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Numéro WhatsApp du propriétaire pour contact direct (optionnel)."
+        },
         "weekStart": {
           "type": "integer",
           "description": "Premier jour de la semaine (0 = Dimanche à 6 = Samedi)."
@@ -168,6 +173,9 @@
         "canManageProducts": {
           "type": "boolean"
         },
+        "canManageStores": {
+          "type": "boolean"
+        },
         "validFrom": {
           "type": "string",
           "minLength": 10,
@@ -235,6 +243,13 @@
         "canManageProducts": {
           "type": "boolean"
         },
+        "canManageStores": {
+          "type": "boolean"
+        },
+        "ownerWhatsApp": {
+          "type": "string",
+          "maxLength": 24
+        },
         "weekStart": {
           "type": "integer"
         },
@@ -291,6 +306,14 @@
     "/sharedStores/{accessHash}/dailySales/{dateIso}": {
       "schema": {"$ref": "#/entities/DailySale"},
       "description": "Recettes journalières synchronisées en temps réel entre la session et le propriétaire."
+    },
+    "/sharedStores/{accessHash}/extraStores/{storeId}": {
+      "schema": {"$ref": "#/entities/Store"},
+      "description": "Boutiques supplémentaires ajoutées dans une session autorisée."
+    },
+    "/sharedStores/{accessHash}/extraStores/{storeId}/dailySales/{dateIso}": {
+      "schema": {"$ref": "#/entities/DailySale"},
+      "description": "Recettes journalières des boutiques supplémentaires d'une session."
     },
     "/admins/{adminId}": {
       "schema": {"$ref": "#/entities/UserProfile"},

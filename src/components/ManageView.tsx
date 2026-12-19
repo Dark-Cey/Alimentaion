@@ -6,6 +6,9 @@ import {ConfirmModal} from './ConfirmModal';
 interface ManageViewProps {
   stores: Store[];
   activeStore: Store;
+  canManageStores?: boolean;
+  canManageProducts?: boolean;
+  undeletableStoreId?: string;
   onSelectStore: (storeId: string) => void;
   onAddStore: (name: string) => void;
   onRenameStore: (storeId: string, name: string) => void;
@@ -22,6 +25,9 @@ interface ManageViewProps {
 export function ManageView({
   stores,
   activeStore,
+  canManageStores = true,
+  canManageProducts = true,
+  undeletableStoreId,
   onSelectStore,
   onAddStore,
   onRenameStore,
@@ -85,86 +91,105 @@ export function ManageView({
   return (
     <div className="space-y-5">
       {/* Stores management */}
-      <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
-        <div className="mb-4">
-          <h2 className="font-display text-xl font-bold text-[#14231b]">Mes boutiques</h2>
-          <p className="mt-0.5 text-sm text-[#52655a]">
-            Gérez plusieurs points de vente avec des listes d’articles et recettes indépendantes.
-          </p>
-        </div>
+      {(canManageStores || stores.length > 1) && (
+        <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
+          <div className="mb-4">
+            <h2 className="font-display text-xl font-bold text-[#14231b]">Mes boutiques</h2>
+            <p className="mt-0.5 text-sm text-[#52655a]">
+              {canManageStores
+                ? 'Gérez plusieurs points de vente avec des listes d’articles et recettes indépendantes.'
+                : 'Sélectionnez la boutique à consulter ou à modifier.'}
+            </p>
+          </div>
 
-        <div className="space-y-2.5">
-          {stores.map((s) => {
-            const isActive = s.id === activeStore.id;
-            return (
-              <div
-                key={s.id}
-                className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center ${
-                  isActive
-                    ? 'border-[#075b35] bg-[#f4faf6]'
-                    : 'border-[#dce8df] bg-white'
-                }`}
+          <div className="space-y-2.5">
+            {stores.map((s) => {
+              const isActive = s.id === activeStore.id;
+              const isDeleteDisabled = stores.length < 2 || s.id === undeletableStoreId;
+              return (
+                <div
+                  key={s.id}
+                  className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center ${
+                    isActive
+                      ? 'border-[#075b35] bg-[#f4faf6]'
+                      : 'border-[#dce8df] bg-white'
+                  }`}
+                >
+                  <div className="flex flex-1 items-center gap-2">
+                    {canManageStores ? (
+                      <input
+                        type="text"
+                        value={s.name}
+                        onChange={(e) => onRenameStore(s.id, e.target.value)}
+                        aria-label={`Nom de la boutique ${s.name}`}
+                        className="min-h-[42px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm font-medium text-[#14231b] focus:border-[#075b35] focus:outline-none"
+                      />
+                    ) : (
+                      <p className="px-1 text-sm font-semibold text-[#14231b]">{s.name}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectStore(s.id)}
+                        className="min-h-[40px] rounded-lg bg-[#eaf6ef] px-3 text-xs font-medium text-[#075b35] hover:bg-[#d8efe2] cursor-pointer whitespace-nowrap"
+                      >
+                        Sélectionner
+                      </button>
+                    )}
+                    {canManageStores && (
+                      <button
+                        type="button"
+                        disabled={isDeleteDisabled}
+                        onClick={() =>
+                          setPendingDelete({
+                            title: `Supprimer « ${s.name} » ?`,
+                            description:
+                              'Cette boutique et toutes ses recettes enregistrées seront définitivement supprimées.',
+                            onConfirm: () => onDeleteStore(s.id),
+                          })
+                        }
+                        title={
+                          s.id === undeletableStoreId
+                            ? 'La boutique principale de la session ne peut pas être supprimée'
+                            : undefined
+                        }
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#fff0ee] px-3 text-xs font-medium text-[#b42318] transition-colors hover:bg-[#fee2de] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Supprimer
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {canManageStores && (
+            <form onSubmit={handleCreateStore} className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={newStoreName}
+                onChange={(e) => setNewStoreName(e.target.value)}
+                placeholder="Nom de la nouvelle boutique…"
+                className="min-h-[42px] flex-1 rounded-lg border border-[#cbd9ce] bg-white px-3.5 text-sm text-[#14231b] placeholder:text-[#6e8276] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15"
+              />
+              <button
+                type="submit"
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#075b35] px-4 text-sm font-medium text-white transition-colors hover:bg-[#064b2d] cursor-pointer whitespace-nowrap"
               >
-                <div className="flex flex-1 items-center gap-2">
-                  <input
-                    type="text"
-                    value={s.name}
-                    onChange={(e) => onRenameStore(s.id, e.target.value)}
-                    aria-label={`Nom de la boutique ${s.name}`}
-                    className="min-h-[42px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm font-medium text-[#14231b] focus:border-[#075b35] focus:outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!isActive && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectStore(s.id)}
-                      className="min-h-[40px] rounded-lg bg-[#eaf6ef] px-3 text-xs font-medium text-[#075b35] hover:bg-[#d8efe2] cursor-pointer whitespace-nowrap"
-                    >
-                      Sélectionner
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={stores.length < 2}
-                    onClick={() =>
-                      setPendingDelete({
-                        title: `Supprimer « ${s.name} » ?`,
-                        description:
-                          'Cette boutique et toutes ses recettes enregistrées seront définitivement supprimées de cet appareil.',
-                        onConfirm: () => onDeleteStore(s.id),
-                      })
-                    }
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#fff0ee] px-3 text-xs font-medium text-[#b42318] transition-colors hover:bg-[#fee2de] disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Supprimer
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <form onSubmit={handleCreateStore} className="mt-4 flex flex-col gap-2 sm:flex-row">
-          <input
-            type="text"
-            value={newStoreName}
-            onChange={(e) => setNewStoreName(e.target.value)}
-            placeholder="Nom de la nouvelle boutique…"
-            className="min-h-[42px] flex-1 rounded-lg border border-[#cbd9ce] bg-white px-3.5 text-sm text-[#14231b] placeholder:text-[#6e8276] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15"
-          />
-          <button
-            type="submit"
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#075b35] px-4 text-sm font-medium text-white transition-colors hover:bg-[#064b2d] cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Ajouter une boutique
-          </button>
-        </form>
-      </section>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Ajouter une boutique
+              </button>
+            </form>
+          )}
+        </section>
+      )}
 
       {/* Articles management */}
+      {canManageProducts && (
       <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
         <div className="flex flex-col gap-3 border-b border-[#e8f0ea] pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -432,6 +457,7 @@ export function ManageView({
           })}
         </div>
       </section>
+      )}
 
       <ConfirmModal
         open={Boolean(pendingDelete)}
