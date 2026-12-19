@@ -1,5 +1,7 @@
 import {
   ArrowRight,
+  Bell,
+  CalendarClock,
   Check,
   Copy,
   Eye,
@@ -14,6 +16,12 @@ import {
 import {useMemo, useState, type FormEvent} from 'react';
 import type {OwnerSessionRecord, Store} from '../types/alimentation';
 import {generateSecurityKey, normalizeSessionCode} from '../utils/sessionCrypto';
+import {
+  computeUsableDays,
+  getBrowserNotificationPermission,
+  getSessionValidityInfo,
+  requestBrowserNotificationPermission,
+} from '../utils/sessionValidity';
 import {ConfirmModal} from './ConfirmModal';
 
 interface SessionsViewProps {
@@ -26,10 +34,17 @@ interface SessionsViewProps {
     securityKey: string;
     canManageProducts: boolean;
     copyFromStoreId: string;
+    validFrom?: string;
+    validUntil?: string;
   }) => Promise<void>;
   onOpenSession: (session: OwnerSessionRecord) => void;
   onToggleActive: (session: OwnerSessionRecord, active: boolean) => Promise<void>;
   onToggleManageProducts: (session: OwnerSessionRecord, allowed: boolean) => Promise<void>;
+  onUpdateValidity: (
+    session: OwnerSessionRecord,
+    validFrom?: string,
+    validUntil?: string
+  ) => Promise<void>;
   onRotateCredentials: (
     session: OwnerSessionRecord,
     label: string,
@@ -47,6 +62,7 @@ export function SessionsView({
   onOpenSession,
   onToggleActive,
   onToggleManageProducts,
+  onUpdateValidity,
   onRotateCredentials,
   onDeleteSession,
 }: SessionsViewProps) {
@@ -56,6 +72,8 @@ export function SessionsView({
   const [securityKey, setSecurityKey] = useState(() => generateSecurityKey());
   const [canManageProducts, setCanManageProducts] = useState(false);
   const [copyFromStoreId, setCopyFromStoreId] = useState('default');
+  const [validFrom, setValidFrom] = useState('');
+  const [validUntil, setValidUntil] = useState('');
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
@@ -73,11 +91,42 @@ export function SessionsView({
   const [editKey, setEditKey] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
 
+  // Edit validity period state
+  const [editingValidityId, setEditingValidityId] = useState<string | null>(null);
+  const [editValidFrom, setEditValidFrom] = useState('');
+  const [editValidUntil, setEditValidUntil] = useState('');
+  const [editValidityError, setEditValidityError] = useState<string | null>(null);
+
+  // Browser notification permission state
+  const [notifPerm, setNotifPerm] = useState(() => getBrowserNotificationPermission());
+
   // Delete confirmation modal
   const [pendingDelete, setPendingDelete] = useState<OwnerSessionRecord | null>(null);
 
   const normalizedPreview = useMemo(() => normalizeSessionCode(displayCode), [displayCode]);
   const activeCount = useMemo(() => sessions.filter((s) => s.active).length, [sessions]);
+  const alertCount = useMemo(
+    () =>
+      sessions.filter((s) => {
+        const info = getSessionValidityInfo(s.validFrom, s.validUntil);
+        return info.isExpiringSoon || info.state === 'expired';
+      }).length,
+    [sessions]
+  );
+
+  const createUsableDays = useMemo(
+    () => computeUsableDays(validFrom, validUntil),
+    [validFrom, validUntil]
+  );
+  const createDateOrderInvalid = Boolean(validFrom && validUntil && validUntil < validFrom);
+
+  const editUsableDays = useMemo(
+    () => computeUsableDays(editValidFrom, editValidUntil),
+    [editValidFrom, editValidUntil]
+  );
+  const editDateOrderInvalid = Boolean(
+    editValidFrom && editValidUntil && editValidUntil < editValidFrom
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -107,6 +156,10 @@ export function SessionsView({
       setFormError('La clé de sécurité doit contenir au moins 4 caractères.');
       return;
     }
+    if (createDateOrderInvalid) {
+      setFormError('La date de fin de validité doit être égale ou postérieure à la date de début.');
+      return;
+    }
 
     setCreating(true);
     try {
@@ -116,6 +169,8 @@ export function SessionsView({
         securityKey: securityKey.trim(),
         canManageProducts,
         copyFromStoreId,
+        validFrom: validFrom || undefined,
+        validUntil: validUntil || undefined,
       });
       setFormSuccess(`Session « ${displayCode.trim()} » créée et prête à être partagée.`);
       setLabel('');
@@ -123,6 +178,8 @@ export function SessionsView({
       setSecurityKey(generateSecurityKey());
       setCanManageProducts(false);
       setCopyFromStoreId('default');
+      setValidFrom('');
+      setValidUntil('');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Impossible de créer la session.');
     } finally {
@@ -175,10 +232,41 @@ export function SessionsView({
     }
   };
 
+  const startEditValidity = (session: OwnerSessionRecord) => {
+    setEditingId(null);
+    setEditingValidityId(session.id);
+    setEditValidFrom(session.validFrom ?? '');
+    setEditValidUntil(session.validUntil ?? '');
+    setEditValidityError(null);
+  };
+
+  const handleSaveValidity = async (
+    session: OwnerSessionRecord,
+    nextFrom?: string,
+    nextUntil?: string
+  ) => {
+    setEditValidityError(null);
+    if (nextFrom && nextUntil && nextUntil < nextFrom) {
+      setEditValidityError('La date de fin doit être égale ou postérieure à la date de début.');
+      return;
+    }
+    setBusyId(session.id);
+    try {
+      await onUpdateValidity(session, nextFrom || undefined, nextUntil || undefined);
+      setEditingValidityId(null);
+    } catch (err) {
+      setEditValidityError(
+        err instanceof Error ? err.message : 'Impossible de mettre à jour la période.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* KPI summary */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-xl border border-[#dce8df] bg-white p-4">
           <p className="text-xs font-medium text-[#52655a]">Sessions créées</p>
           <p className="mt-1 font-display text-2xl font-bold text-[#075b35] tabular-nums">
@@ -191,7 +279,41 @@ export function SessionsView({
             {activeCount}
           </p>
         </div>
+        <div
+          className={`rounded-xl border p-4 ${
+            alertCount > 0
+              ? 'border-[#f5d08a] bg-[#fffaf0]'
+              : 'border-[#dce8df] bg-white'
+          }`}
+        >
+          <p className="text-xs font-medium text-[#52655a]">Fin proche (≤ 7 j) / expirées</p>
+          <p
+            className={`mt-1 font-display text-2xl font-bold tabular-nums ${
+              alertCount > 0 ? 'text-[#8a5a00]' : 'text-[#14231b]'
+            }`}
+          >
+            {alertCount}
+          </p>
+        </div>
       </div>
+
+      {notifPerm === 'default' && (
+        <div className="flex flex-col gap-2.5 rounded-xl border border-[#dce8df] bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2 text-xs text-[#4e6156]">
+            <Bell className="h-4 w-4 shrink-0 text-[#075b35]" aria-hidden="true" />
+            <span>
+              Activez les notifications pour être alerté 7 jours avant la fin de validité d’une session.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void requestBrowserNotificationPermission().then(setNotifPerm)}
+            className="min-h-[36px] shrink-0 self-start rounded-lg bg-[#eaf6ef] px-3 text-xs font-semibold text-[#075b35] hover:bg-[#d8efe2] cursor-pointer whitespace-nowrap sm:self-auto"
+          >
+            Activer les alertes
+          </button>
+        </div>
+      )}
 
       {/* Create session card */}
       <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
@@ -306,6 +428,59 @@ export function SessionsView({
             </select>
           </div>
 
+          {/* Optional validity period */}
+          <div className="md:col-span-2 grid grid-cols-1 gap-3 rounded-xl border border-[#e3eee6] bg-[#f6faf7] p-3.5 sm:grid-cols-3 sm:items-end">
+            <div>
+              <label
+                htmlFor="new-session-valid-from"
+                className="mb-1.5 block text-xs font-semibold text-[#33483c]"
+              >
+                Début de validité <span className="font-normal text-[#6e8276]">(optionnel)</span>
+              </label>
+              <input
+                id="new-session-valid-from"
+                type="date"
+                value={validFrom}
+                onChange={(e) => setValidFrom(e.target.value)}
+                className="min-h-[40px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-session-valid-until"
+                className="mb-1.5 block text-xs font-semibold text-[#33483c]"
+              >
+                Fin de validité <span className="font-normal text-[#6e8276]">(optionnel)</span>
+              </label>
+              <input
+                id="new-session-valid-until"
+                type="date"
+                value={validUntil}
+                min={validFrom || undefined}
+                onChange={(e) => setValidUntil(e.target.value)}
+                className="min-h-[40px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"
+              />
+            </div>
+
+            <div className="rounded-lg border border-[#dce8df] bg-white px-3 py-2">
+              <p className="text-[11px] font-medium text-[#52655a]">Jours utilisables</p>
+              {createDateOrderInvalid ? (
+                <p className="text-xs font-semibold text-[#b42318]">
+                  Fin avant le début
+                </p>
+              ) : createUsableDays !== null ? (
+                <p className="font-display text-base font-bold text-[#075b35] tabular-nums">
+                  {createUsableDays} {createUsableDays > 1 ? 'jours' : 'jour'}
+                </p>
+              ) : (
+                <p className="text-xs font-medium text-[#64786c]">
+                  {validFrom || validUntil ? 'Ajoutez les 2 dates pour calculer' : 'Sans limite'}
+                </p>
+              )}
+            </div>
+          </div>
+
           <div className="md:col-span-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <label className="flex items-center gap-2.5 text-sm text-[#33483c] cursor-pointer select-none">
               <input
@@ -383,7 +558,9 @@ export function SessionsView({
               const isCopied = copiedId === session.id;
               const isBusy = busyId === session.id;
               const isEditing = editingId === session.id;
+              const isEditingValidity = editingValidityId === session.id;
               const isOpen = activeSessionId === session.id;
+              const validity = getSessionValidityInfo(session.validFrom, session.validUntil);
 
               return (
                 <div key={session.id} className="py-4 space-y-3">
@@ -398,6 +575,16 @@ export function SessionsView({
                         >
                           {session.active ? '● Active' : '○ Désactivée'}
                         </span>
+                        {validity.state === 'expired' && (
+                          <span className="rounded-md bg-[#fff0ee] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">
+                            Expirée
+                          </span>
+                        )}
+                        {validity.isExpiringSoon && (
+                          <span className="rounded-md bg-[#fff8e6] px-2 py-0.5 text-[11px] font-semibold text-[#8a5a00]">
+                            Fin proche (≤ 7 j)
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#52655a]">
@@ -427,6 +614,34 @@ export function SessionsView({
                             )}
                           </button>
                         </span>
+                      </div>
+
+                      {/* Owner-only validity summary */}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-[#4e6156]">
+                          <CalendarClock className="h-3.5 w-3.5 text-[#075b35]" aria-hidden="true" />
+                          <span>{validity.periodLabel}</span>
+                        </span>
+                        {validity.totalDays !== null && (
+                          <span className="font-semibold text-[#14231b] tabular-nums">
+                            {validity.totalDays} {validity.totalDays > 1 ? 'jours' : 'jour'} utilisables
+                          </span>
+                        )}
+                        {validity.hasPeriod && (
+                          <span
+                            className={`font-medium tabular-nums ${
+                              validity.state === 'expired'
+                                ? 'text-[#b42318]'
+                                : validity.isExpiringSoon
+                                  ? 'text-[#8a5a00]'
+                                  : validity.state === 'upcoming'
+                                    ? 'text-[#52655a]'
+                                    : 'text-[#075b35]'
+                            }`}
+                          >
+                            · {validity.statusLabel}
+                          </span>
+                        )}
                       </div>
 
                       <label className="inline-flex items-center gap-2 pt-1 text-xs text-[#4e6156] cursor-pointer select-none">
@@ -481,7 +696,22 @@ export function SessionsView({
 
                       <button
                         type="button"
-                        onClick={() => (isEditing ? setEditingId(null) : startEdit(session))}
+                        onClick={() =>
+                          isEditingValidity ? setEditingValidityId(null) : startEditValidity(session)
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#dce8df] bg-white px-3 text-xs font-medium text-[#33483c] hover:bg-[#f4f7f4] cursor-pointer whitespace-nowrap"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{isEditingValidity ? 'Annuler' : 'Période'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingValidityId(null);
+                          if (isEditing) setEditingId(null);
+                          else startEdit(session);
+                        }}
                         className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#dce8df] bg-white px-3 text-xs font-medium text-[#33483c] hover:bg-[#f4f7f4] cursor-pointer whitespace-nowrap"
                       >
                         <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -518,6 +748,90 @@ export function SessionsView({
                       </button>
                     </div>
                   </div>
+
+                  {/* Inline edit validity period panel */}
+                  {isEditingValidity && (
+                    <div className="rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-4 space-y-3">
+                      <p className="text-xs font-medium text-[#4e6156]">
+                        Définissez la période valide de cette session. Seul vous pouvez modifier ces dates ; l’utilisateur ne les voit que dans son menu en haut à droite et reçoit une notification 7 jours avant la fin.
+                      </p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-[#33483c]">
+                            Date de début
+                          </label>
+                          <input
+                            type="date"
+                            value={editValidFrom}
+                            onChange={(e) => setEditValidFrom(e.target.value)}
+                            className="min-h-[40px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-[#33483c]">
+                            Date de fin
+                          </label>
+                          <input
+                            type="date"
+                            value={editValidUntil}
+                            min={editValidFrom || undefined}
+                            onChange={(e) => setEditValidUntil(e.target.value)}
+                            className="min-h-[40px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none tabular-nums"
+                          />
+                        </div>
+                        <div className="rounded-lg border border-[#dce8df] bg-white px-3 py-2">
+                          <p className="text-[11px] font-medium text-[#52655a]">Jours utilisables</p>
+                          {editDateOrderInvalid ? (
+                            <p className="text-xs font-semibold text-[#b42318]">
+                              Fin avant le début
+                            </p>
+                          ) : editUsableDays !== null ? (
+                            <p className="font-display text-base font-bold text-[#075b35] tabular-nums">
+                              {editUsableDays} {editUsableDays > 1 ? 'jours' : 'jour'}
+                            </p>
+                          ) : (
+                            <p className="text-xs font-medium text-[#64786c]">
+                              {editValidFrom || editValidUntil ? '2 dates requises' : 'Sans limite'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {editValidityError && (
+                        <p role="alert" className="text-xs font-medium text-[#b42318]">
+                          {editValidityError}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy || (!session.validFrom && !session.validUntil)}
+                          onClick={() => void handleSaveValidity(session, undefined, undefined)}
+                          className="min-h-[38px] rounded-lg border border-[#f4c7c3] bg-[#fff0ee] px-3 text-xs font-medium text-[#b42318] hover:bg-[#fee2de] disabled:opacity-40 cursor-pointer"
+                        >
+                          Retirer la période
+                        </button>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingValidityId(null)}
+                            className="min-h-[38px] rounded-lg border border-[#dce8df] bg-white px-3.5 text-xs font-medium text-[#4e6156] hover:bg-[#f4f7f4] cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || editDateOrderInvalid}
+                            onClick={() =>
+                              void handleSaveValidity(session, editValidFrom, editValidUntil)
+                            }
+                            className="min-h-[38px] rounded-lg bg-[#075b35] px-4 text-xs font-semibold text-white hover:bg-[#064b2d] disabled:opacity-60 cursor-pointer"
+                          >
+                            {isBusy ? 'Enregistrement…' : 'Enregistrer'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Inline rotate/edit credentials panel */}
                   {isEditing && (

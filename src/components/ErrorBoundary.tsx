@@ -33,10 +33,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         const parsed = JSON.parse(this.state.message) as {error?: string};
         if (parsed?.error?.includes('Quota exceeded')) {
           friendly =
-            'Le quota quotidien Firebase a été atteint. Il sera réinitialisé automatiquement demain.';
+            'La limite quotidienne de synchronisation a été atteinte. Elle sera réinitialisée automatiquement demain.';
         } else if (parsed?.error?.includes('permission') || parsed?.error?.includes('PERMISSION')) {
           friendly =
-            'Accès refusé par les règles de sécurité Firebase. Vérifiez votre connexion Google et réessayez.';
+            'Accès refusé. Vérifiez votre connexion Google et réessayez.';
         }
       } catch {
         // Keep generic friendly message

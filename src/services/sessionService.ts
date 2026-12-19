@@ -85,6 +85,12 @@ export function subscribeOwnerSessions(
           label: typeof raw.label === 'string' ? raw.label : 'Session',
           active: Boolean(raw.active),
           canManageProducts: Boolean(raw.canManageProducts),
+          ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
+            ? {validFrom: raw.validFrom}
+            : {}),
+          ...(typeof raw.validUntil === 'string' && DATE_ISO_RE.test(raw.validUntil)
+            ? {validUntil: raw.validUntil}
+            : {}),
         };
       });
       list.sort((a, b) => a.label.localeCompare(b.label, 'fr'));
@@ -108,6 +114,8 @@ export interface CreateSessionParams {
   initialProducts?: Product[];
   weekStart?: number;
   weekEnd?: number;
+  validFrom?: string;
+  validUntil?: string;
 }
 
 export async function createOwnerSession(
@@ -150,6 +158,24 @@ export async function createOwnerSession(
       ? params.weekEnd
       : 0;
 
+  const cleanValidFrom =
+    typeof params.validFrom === 'string' && DATE_ISO_RE.test(params.validFrom.trim())
+      ? params.validFrom.trim()
+      : undefined;
+  const cleanValidUntil =
+    typeof params.validUntil === 'string' && DATE_ISO_RE.test(params.validUntil.trim())
+      ? params.validUntil.trim()
+      : undefined;
+
+  if (cleanValidFrom && cleanValidUntil && cleanValidUntil < cleanValidFrom) {
+    throw new Error('La date de fin de validité doit être égale ou postérieure à la date de début.');
+  }
+
+  const validityFields = {
+    ...(cleanValidFrom ? {validFrom: cleanValidFrom} : {}),
+    ...(cleanValidUntil ? {validUntil: cleanValidUntil} : {}),
+  };
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'users', ownerUid, 'sessions', sessionId), {
@@ -161,6 +187,7 @@ export async function createOwnerSession(
       label: cleanLabel,
       active: true,
       canManageProducts: Boolean(params.canManageProducts),
+      ...validityFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -175,6 +202,7 @@ export async function createOwnerSession(
       canManageProducts: Boolean(params.canManageProducts),
       weekStart: ws,
       weekEnd: we,
+      ...validityFields,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -190,6 +218,7 @@ export async function createOwnerSession(
       label: cleanLabel,
       active: true,
       canManageProducts: Boolean(params.canManageProducts),
+      ...validityFields,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, sessionPath);
@@ -234,6 +263,42 @@ export async function updateSessionPermissions(
       canManageProducts,
       updatedAt: serverTimestamp(),
     });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSessionValidity(
+  ownerUid: string,
+  session: OwnerSessionRecord,
+  validFrom?: string,
+  validUntil?: string
+): Promise<void> {
+  const cleanFrom =
+    typeof validFrom === 'string' && DATE_ISO_RE.test(validFrom.trim())
+      ? validFrom.trim()
+      : undefined;
+  const cleanUntil =
+    typeof validUntil === 'string' && DATE_ISO_RE.test(validUntil.trim())
+      ? validUntil.trim()
+      : undefined;
+
+  if (cleanFrom && cleanUntil && cleanUntil < cleanFrom) {
+    throw new Error('La date de fin de validité doit être égale ou postérieure à la date de début.');
+  }
+
+  const patch = {
+    validFrom: cleanFrom ?? deleteField(),
+    validUntil: cleanUntil ?? deleteField(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const path = `users/${ownerUid}/sessions/${session.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', ownerUid, 'sessions', session.id), patch);
+    batch.update(doc(db, 'sharedStores', session.accessHash), patch);
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -304,6 +369,8 @@ export async function rotateSessionCredentials(
       canManageProducts: session.canManageProducts,
       weekStart: Number.isInteger(oldData.weekStart) ? oldData.weekStart : 1,
       weekEnd: Number.isInteger(oldData.weekEnd) ? oldData.weekEnd : 0,
+      ...(session.validFrom ? {validFrom: session.validFrom} : {}),
+      ...(session.validUntil ? {validUntil: session.validUntil} : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -413,6 +480,12 @@ export async function verifySessionStatusByHash(
         canManageProducts: Boolean(raw.canManageProducts),
         weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
         weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
+        ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
+          ? {validFrom: raw.validFrom}
+          : {}),
+        ...(typeof raw.validUntil === 'string' && DATE_ISO_RE.test(raw.validUntil)
+          ? {validUntil: raw.validUntil}
+          : {}),
       },
     };
   } catch (err) {
@@ -454,6 +527,8 @@ export interface SharedStoreSnapshot {
   canManageProducts: boolean;
   weekStart: number;
   weekEnd: number;
+  validFrom?: string;
+  validUntil?: string;
 }
 
 export function subscribeSharedStore(
@@ -487,6 +562,12 @@ export function subscribeSharedStore(
           canManageProducts: Boolean(raw.canManageProducts),
           weekStart: Number.isInteger(raw.weekStart) ? raw.weekStart : 1,
           weekEnd: Number.isInteger(raw.weekEnd) ? raw.weekEnd : 0,
+          ...(typeof raw.validFrom === 'string' && DATE_ISO_RE.test(raw.validFrom)
+            ? {validFrom: raw.validFrom}
+            : {}),
+          ...(typeof raw.validUntil === 'string' && DATE_ISO_RE.test(raw.validUntil)
+            ? {validUntil: raw.validUntil}
+            : {}),
         },
         snap.metadata.fromCache
       );

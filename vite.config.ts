@@ -7,6 +7,10 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    build: {
+      sourcemap: false,
+      minify: true,
+    },
     plugins: [
       react(),
       tailwindcss(),

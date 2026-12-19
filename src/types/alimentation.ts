@@ -47,6 +47,8 @@ export interface OwnerSessionRecord {
   label: string; // human label / store name (e.g. Alimentation Maison)
   active: boolean;
   canManageProducts: boolean;
+  validFrom?: string; // ISO YYYY-MM-DD (optional)
+  validUntil?: string; // ISO YYYY-MM-DD (optional)
 }
 
 export interface ActiveSessionAuth {
@@ -57,6 +59,8 @@ export interface ActiveSessionAuth {
   canManageProducts: boolean;
   weekStart: number;
   weekEnd: number;
+  validFrom?: string; // ISO YYYY-MM-DD (optional)
+  validUntil?: string; // ISO YYYY-MM-DD (optional)
 }
 
 export interface SavedSessionPointer {

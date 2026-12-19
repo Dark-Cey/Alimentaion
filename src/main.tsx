@@ -3,6 +3,9 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
+import {initAppProtection} from './utils/appProtection.ts';
+
+initAppProtection();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({

@@ -2,6 +2,8 @@ import {onAuthStateChanged, signOut, type User} from 'firebase/auth';
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
+  CalendarClock,
   CalendarDays,
   ClipboardList,
   HardDriveDownload,
@@ -55,6 +57,7 @@ import {
   subscribeSharedStoreSales,
   toggleSessionActive,
   updateSessionPermissions,
+  updateSessionValidity,
   updateSharedStoreNameDoc,
   updateSharedStoreProductsDoc,
   updateSharedStoreWeekSettingsDoc,
@@ -77,6 +80,14 @@ import {
   loadSharedSessionCache,
   saveSharedSessionCache,
 } from './utils/sessionCrypto';
+import {
+  getBrowserNotificationPermission,
+  getSessionValidityInfo,
+  hasNotifiedToday,
+  markNotifiedToday,
+  requestBrowserNotificationPermission,
+  tryShowBrowserNotification,
+} from './utils/sessionValidity';
 import {countRecordedDays, createStore, loadData, saveData, todayIso, uid} from './utils/storage';
 
 const TAB_DAILY = {id: 'daily' as AppTab, label: 'Saisie', shortLabel: 'Saisie', icon: ClipboardList};
@@ -155,6 +166,9 @@ export default function App() {
   const [activeStoreId, setActiveStoreId] = useState<string>('');
   const [sharedOwnerId, setSharedOwnerId] = useState<string>('');
   const [sharedCanManageProducts, setSharedCanManageProducts] = useState<boolean>(false);
+  const [sharedValidFrom, setSharedValidFrom] = useState<string | undefined>(undefined);
+  const [sharedValidUntil, setSharedValidUntil] = useState<string | undefined>(undefined);
+  const [notifPerm, setNotifPerm] = useState(() => getBrowserNotificationPermission());
 
   const [activeTab, setActiveTab] = useState<AppTab>('daily');
   const [dateIso, setDateIso] = useState<string>(() => todayIso());
@@ -411,6 +425,8 @@ export default function App() {
           setActiveSession(cached.auth);
           setSharedOwnerId(cached.ownerId);
           setSharedCanManageProducts(cached.auth.canManageProducts);
+          setSharedValidFrom(cached.auth.validFrom);
+          setSharedValidUntil(cached.auth.validUntil);
           setData({
             version: 1,
             settings: cached.settings,
@@ -427,6 +443,8 @@ export default function App() {
         if (cancelled) return;
         if (result.status === 'active') {
           setActiveSession(result.auth);
+          setSharedValidFrom(result.auth.validFrom);
+          setSharedValidUntil(result.auth.validUntil);
           setAuthReady(true);
           return;
         }
@@ -609,6 +627,8 @@ export default function App() {
     if (cached) {
       setSharedOwnerId(cached.ownerId);
       setSharedCanManageProducts(cached.auth.canManageProducts);
+      setSharedValidFrom(cached.auth.validFrom);
+      setSharedValidUntil(cached.auth.validUntil);
       setActiveStoreId(hash);
       setLoadingData(false);
     } else {
@@ -637,6 +657,8 @@ export default function App() {
       (remote) => {
         setSharedOwnerId(remote.ownerId);
         setSharedCanManageProducts(remote.canManageProducts);
+        setSharedValidFrom(remote.validFrom);
+        setSharedValidUntil(remote.validUntil);
         setActiveStoreId(hash);
         setData((prev) => {
           const existing = prev.stores.find((s) => s.id === hash);
@@ -711,6 +733,8 @@ export default function App() {
             canManageProducts: sharedCanManageProducts,
             weekStart: data.settings.weekStart,
             weekEnd: data.settings.weekEnd,
+            ...(sharedValidFrom ? {validFrom: sharedValidFrom} : {}),
+            ...(sharedValidUntil ? {validUntil: sharedValidUntil} : {}),
           },
           ownerId: sharedOwnerId,
           store,
@@ -727,7 +751,65 @@ export default function App() {
     activeSession,
     sharedOwnerId,
     sharedCanManageProducts,
+    sharedValidFrom,
+    sharedValidUntil,
   ]);
+
+  const sharedValidityInfo = useMemo(
+    () => getSessionValidityInfo(sharedValidFrom, sharedValidUntil),
+    [sharedValidFrom, sharedValidUntil]
+  );
+
+  const ownerAlertSessions = useMemo(
+    () =>
+      ownerSessions.filter((s) => {
+        const info = getSessionValidityInfo(s.validFrom, s.validUntil);
+        return info.isExpiringSoon || info.state === 'expired';
+      }),
+    [ownerSessions]
+  );
+
+  // Send 7-day expiry notifications (once per day) for delegated session user
+  useEffect(() => {
+    if (ownerUser || !activeSession) return;
+    if (!sharedValidityInfo.isExpiringSoon && sharedValidityInfo.state !== 'expired') return;
+    const dedupeKey = `session_${activeSession.accessHash}`;
+    if (hasNotifiedToday(dedupeKey)) return;
+    markNotifiedToday(dedupeKey);
+
+    const title =
+      sharedValidityInfo.state === 'expired'
+        ? 'Session expirée'
+        : 'Fin de validité proche';
+    const body =
+      sharedValidityInfo.state === 'expired'
+        ? `La période valide de « ${activeSession.label} » est arrivée à échéance.`
+        : `La période valide de « ${activeSession.label} » se termine bientôt (${sharedValidityInfo.statusLabel}).`;
+
+    tryShowBrowserNotification(title, body);
+    showToast(`${title} — ${sharedValidityInfo.statusLabel}`);
+  }, [ownerUser, activeSession, sharedValidityInfo, showToast]);
+
+  // Send 7-day expiry notifications (once per day) for owner
+  useEffect(() => {
+    if (!isOwner || ownerAlertSessions.length === 0) return;
+    const dedupeKey = `owner_${ownerUser?.uid ?? 'admin'}`;
+    if (hasNotifiedToday(dedupeKey)) return;
+    markNotifiedToday(dedupeKey);
+
+    const count = ownerAlertSessions.length;
+    const title =
+      count === 1
+        ? '1 session arrive à échéance'
+        : `${count} sessions arrivent à échéance`;
+    const body =
+      count === 1
+        ? `Vérifiez la session « ${ownerAlertSessions[0].label} » dans votre espace Sessions.`
+        : 'Ouvrez votre espace Sessions pour vérifier les périodes de validité.';
+
+    tryShowBrowserNotification(title, body);
+    showToast(title);
+  }, [isOwner, ownerUser, ownerAlertSessions, showToast]);
 
   const scheduleSalePatch = useCallback(
     (
@@ -1221,6 +1303,8 @@ export default function App() {
     securityKey: string;
     canManageProducts: boolean;
     copyFromStoreId: string;
+    validFrom?: string;
+    validUntil?: string;
   }) => {
     if (!ownerUser) return;
     const sourceStore =
@@ -1235,6 +1319,8 @@ export default function App() {
       initialProducts: sourceStore?.products,
       weekStart: data.settings.weekStart,
       weekEnd: data.settings.weekEnd,
+      validFrom: params.validFrom,
+      validUntil: params.validUntil,
     });
     showToast('Session créée');
   };
@@ -1271,6 +1357,18 @@ export default function App() {
     if (!ownerUser) return;
     await updateSessionPermissions(ownerUser.uid, session, allowed);
     showToast(allowed ? 'Gestion des articles autorisée' : 'Saisie seule activée');
+  };
+
+  const handleUpdateSessionValidity = async (
+    session: OwnerSessionRecord,
+    validFrom?: string,
+    validUntil?: string
+  ) => {
+    if (!ownerUser) return;
+    await updateSessionValidity(ownerUser.uid, session, validFrom, validUntil);
+    showToast(
+      validFrom || validUntil ? 'Période de validité mise à jour' : 'Période de validité retirée'
+    );
   };
 
   const handleRotateSession = async (
@@ -1427,7 +1525,7 @@ export default function App() {
                 }}
                 aria-expanded={isOwner ? sessionsOverlayOpen : accountMenuOpen}
                 aria-label={isOwner ? 'Ouvrir mes sessions et mon compte' : 'Menu de la session'}
-                className="flex min-h-[40px] items-center gap-2 rounded-full border border-[#dce8df] bg-white p-1 pr-3 text-sm font-medium text-[#14231b] transition-colors hover:bg-[#f4f7f4] cursor-pointer whitespace-nowrap"
+                className="relative flex min-h-[40px] items-center gap-2 rounded-full border border-[#dce8df] bg-white p-1 pr-3 text-sm font-medium text-[#14231b] transition-colors hover:bg-[#f4f7f4] cursor-pointer whitespace-nowrap"
               >
                 {ownerUser?.photoURL ? (
                   <img
@@ -1444,6 +1542,23 @@ export default function App() {
                 <span className="hidden max-w-[120px] truncate sm:inline">
                   {headerName.split(' ')[0]}
                 </span>
+                {((isOwner && ownerAlertSessions.length > 0) ||
+                  (!isOwner &&
+                    (sharedValidityInfo.isExpiringSoon ||
+                      sharedValidityInfo.state === 'expired'))) && (
+                  <span
+                    className={`absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white ${
+                      (!isOwner && sharedValidityInfo.state === 'expired') ||
+                      (isOwner &&
+                        ownerAlertSessions.some(
+                          (s) => getSessionValidityInfo(s.validFrom, s.validUntil).state === 'expired'
+                        ))
+                        ? 'bg-[#b42318]'
+                        : 'bg-[#d97706]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
 
               {!isOwner && accountMenuOpen && (
@@ -1453,12 +1568,62 @@ export default function App() {
                     onClick={() => setAccountMenuOpen(false)}
                     aria-hidden="true"
                   />
-                  <div className="absolute right-0 top-12 z-50 w-64 rounded-2xl border border-[#dce8df] bg-white p-4 shadow-lg">
+                  <div className="absolute right-0 top-12 z-50 w-72 rounded-2xl border border-[#dce8df] bg-white p-4 shadow-lg">
                     <div className="border-b border-[#e8f0ea] pb-3">
                       <p className="truncate text-sm font-semibold text-[#14231b]">{headerName}</p>
                       <p className="truncate text-xs text-[#52655a]">{headerSub}</p>
                       <p className="mt-1 text-[11px] font-medium text-[#075b35]">Session active</p>
                     </div>
+
+                    {sharedValidityInfo.hasPeriod && (
+                      <div
+                        className={`mt-3 rounded-xl border p-3 ${
+                          sharedValidityInfo.state === 'expired'
+                            ? 'border-[#f4c7c3] bg-[#fff0ee]'
+                            : sharedValidityInfo.isExpiringSoon
+                              ? 'border-[#f5d08a] bg-[#fff8e6]'
+                              : 'border-[#dce8df] bg-[#f6faf7]'
+                        }`}
+                      >
+                        <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#52655a]">
+                          <CalendarClock className="h-3.5 w-3.5 text-[#075b35]" aria-hidden="true" />
+                          <span>Période valide</span>
+                        </p>
+                        <p className="mt-1 text-xs font-semibold text-[#14231b]">
+                          {sharedValidityInfo.periodLabel}
+                        </p>
+                        <p
+                          className={`mt-0.5 text-xs font-medium tabular-nums ${
+                            sharedValidityInfo.state === 'expired'
+                              ? 'text-[#b42318]'
+                              : sharedValidityInfo.isExpiringSoon
+                                ? 'text-[#8a5a00]'
+                                : 'text-[#075b35]'
+                          }`}
+                        >
+                          {sharedValidityInfo.totalDays !== null && (
+                            <span>
+                              {sharedValidityInfo.totalDays}{' '}
+                              {sharedValidityInfo.totalDays > 1 ? 'jours' : 'jour'} ·{' '}
+                            </span>
+                          )}
+                          <span>{sharedValidityInfo.statusLabel}</span>
+                        </p>
+                        {notifPerm === 'default' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void requestBrowserNotificationPermission().then(setNotifPerm)
+                            }
+                            className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#075b35] hover:underline cursor-pointer"
+                          >
+                            <Bell className="h-3 w-3" aria-hidden="true" />
+                            <span>Activer la notification à 7 jours</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
                     <div className="mt-3 flex flex-col gap-2">
                       <div className="flex justify-stretch [&>button]:w-full [&>button]:justify-center">
                         <PWAInstallButton />
@@ -1481,7 +1646,7 @@ export default function App() {
 
         <main
           id="top"
-          className="mx-auto max-w-[1160px] px-4 pt-5 pb-24 sm:px-6 sm:pt-7 md:pb-12"
+          className="mx-auto max-w-[1160px] px-4 pt-5 pb-4 sm:px-6 sm:pt-7 md:pb-12"
         >
           {/* Banner when owner is inspecting a delegated session */}
           {isOwnerInspectingSession && inspectedSession && (
@@ -1687,10 +1852,16 @@ export default function App() {
           </>
         </main>
 
+        <p className="px-4 pb-24 pt-2 text-center text-[11px] text-[#6e8276] md:hidden">
+          Application développée par Lys Sarcey
+        </p>
+
         <footer className="hidden border-t border-[#dce8df] bg-white md:block">
-          <div className="mx-auto flex max-w-[1160px] items-center justify-between px-6 py-4 text-xs text-[#5f7267]">
-            <span>Alimentation · Synchronisation multi-appareils Firebase</span>
-            <span>Format compatible sauvegarde JSON</span>
+          <div className="mx-auto flex max-w-[1160px] items-center justify-between gap-4 px-6 py-4 text-xs text-[#5f7267]">
+            <span>Alimentation · Synchronisation multi-appareils</span>
+            <span className="font-medium text-[#475b4f]">
+              Application développée par Lys Sarcey
+            </span>
           </div>
         </footer>
 
@@ -1856,6 +2027,7 @@ export default function App() {
                   onOpenSession={(s) => void handleOpenSession(s)}
                   onToggleActive={handleToggleSessionActive}
                   onToggleManageProducts={handleToggleSessionManageProducts}
+                  onUpdateValidity={handleUpdateSessionValidity}
                   onRotateCredentials={handleRotateSession}
                   onDeleteSession={handleDeleteSession}
                 />

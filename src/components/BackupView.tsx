@@ -158,7 +158,7 @@ export function BackupView({data, savedLabel, userEmail, onExport, onRestore}: B
         )}
 
         <p className="mt-5 border-t border-[#e8f0ea] pt-4 text-xs text-[#52655a]">
-          {savedLabel} · Synchronisé avec Firebase{userEmail ? ` (${userEmail})` : ''}.
+          {savedLabel} · Synchronisé en ligne{userEmail ? ` (${userEmail})` : ''}.
         </p>
       </section>
 
@@ -167,7 +167,7 @@ export function BackupView({data, savedLabel, userEmail, onExport, onRestore}: B
         title="Restaurer cette sauvegarde ?"
         description={
           pendingRestore
-            ? `Les données de votre compte Firebase seront remplacées par ${pendingRestore.stores.length} ${
+            ? `Les données de votre compte seront remplacées par ${pendingRestore.stores.length} ${
                 pendingRestore.stores.length > 1 ? 'boutiques' : 'boutique'
               } et ${pendingRestore.stores.reduce((s, st) => s + st.products.length, 0)} articles.`
             : ''
@@ -180,13 +180,13 @@ export function BackupView({data, savedLabel, userEmail, onExport, onRestore}: B
               .then(() => {
                 setFeedback({
                   type: 'ok',
-                  text: 'Sauvegarde restaurée et synchronisée sur votre compte Firebase.',
+                  text: 'Sauvegarde restaurée et synchronisée sur votre compte.',
                 });
               })
               .catch(() => {
                 setFeedback({
                   type: 'error',
-                  text: 'Échec de l’importation vers Firebase. Veuillez réessayer.',
+                  text: 'Échec de l’importation des données. Veuillez réessayer.',
                 });
               })
               .finally(() => setRestoring(false));

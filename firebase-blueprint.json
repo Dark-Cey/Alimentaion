@@ -168,6 +168,20 @@
         "canManageProducts": {
           "type": "boolean"
         },
+        "validFrom": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date ISO de début de validité de la session (optionnelle)."
+        },
+        "validUntil": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date ISO de fin de validité de la session (optionnelle)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -226,6 +240,20 @@
         },
         "weekEnd": {
           "type": "integer"
+        },
+        "validFrom": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date ISO de début de validité de la session (optionnelle)."
+        },
+        "validUntil": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Date ISO de fin de validité de la session (optionnelle)."
         },
         "createdAt": {
           "type": "string",

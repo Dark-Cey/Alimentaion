@@ -99,7 +99,7 @@ service cloud.firestore {
 
     function isValidOwnerSession(data, userId) {
       return data.keys().hasAll(['ownerId', 'sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'validFrom', 'validUntil', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId
         && isValidSessionCode(data.sessionCode)
         && data.displayCode is string && data.displayCode.size() >= 3 && data.displayCode.size() <= 64
@@ -108,13 +108,15 @@ service cloud.firestore {
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
         && data.active is bool
         && data.canManageProducts is bool
+        && (!('validFrom' in data) || isValidDateIso(data.validFrom))
+        && (!('validUntil' in data) || isValidDateIso(data.validUntil))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidSharedStore(data, accessHash) {
       return data.keys().hasAll(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && isValidId(data.sessionId)
         && isValidSessionCode(data.sessionCode)
@@ -126,6 +128,8 @@ service cloud.firestore {
         && data.canManageProducts is bool
         && isValidDayIndex(data.weekStart)
         && isValidDayIndex(data.weekEnd)
+        && (!('validFrom' in data) || isValidDateIso(data.validFrom))
+        && (!('validUntil' in data) || isValidDateIso(data.validUntil))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && isValidHex64(accessHash);
@@ -244,7 +248,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'displayCode', 'securityKey', 'accessHash', 'label', 'active', 'canManageProducts', 'validFrom', 'validUntil', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(sessionId) && isAdmin();
       }
@@ -268,7 +272,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'updatedAt']))
           || (
             existing().active == true
             && existing().canManageProducts == true

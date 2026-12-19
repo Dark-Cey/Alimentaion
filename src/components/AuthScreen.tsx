@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import {useState, type FormEvent} from 'react';
+import {useEffect, useState, type FormEvent} from 'react';
 import {auth, googleProvider} from '../firebase';
 import {verifySessionCredentials} from '../services/sessionService';
 import type {ActiveSessionAuth} from '../types/alimentation';
@@ -22,20 +22,103 @@ interface AuthScreenProps {
   onSessionSignedIn: (session: ActiveSessionAuth) => void;
 }
 
+const AUTH_GUARD_KEY = 'alimentation_auth_guard_v1';
+
+interface AuthGuardState {
+  fails: number;
+  lockUntil: number;
+}
+
+function readAuthGuard(): AuthGuardState {
+  try {
+    const raw = window.localStorage.getItem(AUTH_GUARD_KEY);
+    if (!raw) return {fails: 0, lockUntil: 0};
+    const parsed = JSON.parse(raw) as Partial<AuthGuardState>;
+    return {
+      fails: typeof parsed.fails === 'number' && parsed.fails >= 0 ? Math.floor(parsed.fails) : 0,
+      lockUntil: typeof parsed.lockUntil === 'number' && parsed.lockUntil >= 0 ? parsed.lockUntil : 0,
+    };
+  } catch {
+    return {fails: 0, lockUntil: 0};
+  }
+}
+
+function writeAuthGuard(state: AuthGuardState): void {
+  try {
+    window.localStorage.setItem(AUTH_GUARD_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getCooldownSeconds(fails: number): number {
+  if (fails < 3) return 0;
+  if (fails === 3) return 5;
+  if (fails === 4) return 15;
+  if (fails === 5) return 30;
+  if (fails === 6) return 60;
+  return 120;
+}
+
 export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
   const [sessionCode, setSessionCode] = useState('');
   const [securityKey, setSecurityKey] = useState('');
+  const [honeypot, setHoneypot] = useState(''); // Invisible trap field for automated bots
   const [showKey, setShowKey] = useState(false);
   const [rememberDevice, setRememberDevice] = useState(true);
   const [loadingSession, setLoadingSession] = useState(false);
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [cooldownLeft, setCooldownLeft] = useState(() => {
+    const guard = readAuthGuard();
+    return Math.max(0, Math.ceil((guard.lockUntil - Date.now()) / 1000));
+  });
 
-  const isBusy = loadingSession || loadingGoogle;
+  useEffect(() => {
+    if (cooldownLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      const guard = readAuthGuard();
+      const left = Math.max(0, Math.ceil((guard.lockUntil - Date.now()) / 1000));
+      setCooldownLeft(left);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [cooldownLeft]);
+
+  const isBusy = loadingSession || loadingGoogle || cooldownLeft > 0;
+
+  const registerFailedAttempt = () => {
+    const current = readAuthGuard();
+    const nextFails = current.fails + 1;
+    const waitSec = getCooldownSeconds(nextFails);
+    const lockUntil = waitSec > 0 ? Date.now() + waitSec * 1000 : 0;
+    writeAuthGuard({fails: nextFails, lockUntil});
+    if (waitSec > 0) setCooldownLeft(waitSec);
+  };
+
+  const resetAuthGuard = () => {
+    writeAuthGuard({fails: 0, lockUntil: 0});
+    setCooldownLeft(0);
+  };
 
   const handleSessionLogin = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    if (cooldownLeft > 0) {
+      setErrorMsg(`Trop de tentatives. Veuillez patienter ${cooldownLeft} secondes.`);
+      return;
+    }
+
+    // Honeypot trap: automated bots fill hidden inputs; reject silently without hitting server
+    if (honeypot.trim().length > 0) {
+      setLoadingSession(true);
+      await new Promise((resolve) => window.setTimeout(resolve, 1400));
+      registerFailedAttempt();
+      setLoadingSession(false);
+      setErrorMsg('Identifiants invalides. Vérifiez votre saisie.');
+      return;
+    }
+
     if (!sessionCode.trim()) {
       setErrorMsg('Entrez le numéro de session fourni par le propriétaire.');
       return;
@@ -48,6 +131,7 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
     setLoadingSession(true);
     try {
       const verified = await verifySessionCredentials(sessionCode, securityKey);
+      resetAuthGuard();
       if (rememberDevice) {
         saveActiveSessionPointer({
           accessHash: verified.accessHash,
@@ -57,6 +141,7 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
       }
       onSessionSignedIn(verified);
     } catch (err) {
+      registerFailedAttempt();
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -79,7 +164,7 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
       } else if (code === 'auth/popup-blocked') {
         setErrorMsg('Le navigateur a bloqué la fenêtre Google. Autorisez les pop-ups puis réessayez.');
       } else if (code === 'auth/unauthorized-domain') {
-        setErrorMsg('Ce domaine n’est pas encore autorisé dans la console Firebase Auth.');
+        setErrorMsg('La connexion Google n’est pas encore autorisée sur cette adresse.');
       } else {
         setErrorMsg('Connexion propriétaire impossible pour le moment. Vérifiez votre connexion internet.');
       }
@@ -159,6 +244,23 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
             )}
 
             <form onSubmit={handleSessionLogin} className="mt-6 space-y-4">
+              {/* Invisible anti-bot honeypot field */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden opacity-0"
+              >
+                <label htmlFor="company-website-trap">Site web</label>
+                <input
+                  id="company-website-trap"
+                  name="company_website"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={honeypot}
+                  onChange={(e) => setHoneypot(e.target.value)}
+                />
+              </div>
+
               <div>
                 <label
                   htmlFor="session-code-input"
@@ -230,7 +332,13 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
                 className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#075b35] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#064b2d] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#075b35] cursor-pointer"
               >
                 <LogIn className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{loadingSession ? 'Vérification…' : 'Accéder à la session'}</span>
+                <span>
+                  {loadingSession
+                    ? 'Vérification…'
+                    : cooldownLeft > 0
+                      ? `Réessayez dans ${cooldownLeft}s`
+                      : 'Accéder à la session'}
+                </span>
               </button>
             </form>
 
@@ -280,6 +388,9 @@ export function AuthScreen({notice, onSessionSignedIn}: AuthScreenProps) {
           </div>
         </div>
       </main>
+      <footer className="pb-6 pt-2 text-center text-xs text-[#64786c]">
+        Application développée par Lys Sarcey
+      </footer>
     </div>
   );
 }
