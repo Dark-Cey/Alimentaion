@@ -4,11 +4,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Printer,
+  FileDown,
   Search,
   Trash2,
 } from 'lucide-react';
 import {useMemo, useState} from 'react';
+import {exportDailyPdf, getDefaultDailyPdfName} from '../services/pdfService';
 import type {Store} from '../types/alimentation';
 import {
   formatLongDate,
@@ -19,6 +20,7 @@ import {
   todayIso,
 } from '../utils/storage';
 import {ConfirmModal} from './ConfirmModal';
+import {PdfExportModal} from './PdfExportModal';
 
 interface DailyViewProps {
   store: Store;
@@ -29,6 +31,7 @@ interface DailyViewProps {
   onComponentChange: (productId: string, componentId: string, amount: number) => void;
   onSaveNotice: () => void;
   onClearDay: () => void;
+  onNotify?: (message: string) => void;
 }
 
 export function DailyView({
@@ -40,10 +43,32 @@ export function DailyView({
   onComponentChange,
   onSaveNotice,
   onClearDay,
+  onNotify,
 }: DailyViewProps) {
   const [openComposedIds, setOpenComposedIds] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState('');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const defaultPdfName = useMemo(
+    () => getDefaultDailyPdfName(store.name, dateIso),
+    [store.name, dateIso]
+  );
+
+  const handleConfirmExportPdf = async (filename: string) => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportDailyPdf(store, dateIso, filename);
+      setPdfModalOpen(false);
+      onNotify?.('PDF journalier téléchargé');
+    } catch {
+      onNotify?.('Impossible de générer le PDF pour le moment');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const daySummary = useMemo(() => {
     let total = 0;
@@ -338,11 +363,12 @@ export function DailyView({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#eaf6ef] px-4 py-2 text-sm font-medium text-[#075b35] transition-colors hover:bg-[#d8efe2] cursor-pointer whitespace-nowrap"
+              disabled={exportingPdf}
+              onClick={() => setPdfModalOpen(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#eaf6ef] px-4 py-2 text-sm font-medium text-[#075b35] transition-colors hover:bg-[#d8efe2] disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
-              <Printer className="h-4 w-4" aria-hidden="true" />
-              Exporter en PDF
+              <FileDown className="h-4 w-4" aria-hidden="true" />
+              {exportingPdf ? 'Génération…' : 'Exporter en PDF'}
             </button>
             <button
               type="button"
@@ -357,6 +383,15 @@ export function DailyView({
           <p className="text-xs font-medium text-[#075b35]">{savedLabel}</p>
         </div>
       </section>
+
+      <PdfExportModal
+        open={pdfModalOpen}
+        title="Exporter le rapport journalier"
+        defaultName={defaultPdfName}
+        exporting={exportingPdf}
+        onConfirm={(filename) => void handleConfirmExportPdf(filename)}
+        onClose={() => setPdfModalOpen(false)}
+      />
 
       <ConfirmModal
         open={confirmClearOpen}

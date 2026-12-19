@@ -65,4 +65,4 @@ export interface SavedSessionPointer {
   label: string;
 }
 
-export type AppTab = 'daily' | 'weekly' | 'stats' | 'manage' | 'backup' | 'sessions';
+export type AppTab = 'daily' | 'weekly' | 'stats' | 'manage' | 'backup';

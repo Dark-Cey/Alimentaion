@@ -5,7 +5,6 @@ import {
   CalendarDays,
   ClipboardList,
   HardDriveDownload,
-  KeyRound,
   LogOut,
   Plus,
   Store as StoreIcon,
@@ -85,7 +84,6 @@ const TAB_WEEKLY = {id: 'weekly' as AppTab, label: 'Semaine', shortLabel: 'Semai
 const TAB_STATS = {id: 'stats' as AppTab, label: 'Statistiques', shortLabel: 'Stats', icon: BarChart3};
 const TAB_MANAGE = {id: 'manage' as AppTab, label: 'Boutiques', shortLabel: 'Boutiques', icon: StoreIcon};
 const TAB_BACKUP = {id: 'backup' as AppTab, label: 'Sauvegarde', shortLabel: 'Backup', icon: HardDriveDownload};
-const TAB_SESSIONS = {id: 'sessions' as AppTab, label: 'Sessions', shortLabel: 'Sessions', icon: KeyRound};
 
 interface PendingSalePatch {
   mode: 'owner' | 'shared';
@@ -166,6 +164,7 @@ export default function App() {
   const [addStoreOpen, setAddStoreOpen] = useState(false);
   const [quickStoreName, setQuickStoreName] = useState('');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [sessionsOverlayOpen, setSessionsOverlayOpen] = useState(false);
   const [localImportCandidate, setLocalImportCandidate] = useState<AlimentationData | null>(null);
   const [importingLocal, setImportingLocal] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -203,7 +202,7 @@ export default function App() {
     Array<{id: AppTab; label: string; shortLabel: string; icon: ComponentType<{className?: string}>}>
   >(() => {
     if (isOwner) {
-      return [TAB_DAILY, TAB_WEEKLY, TAB_STATS, TAB_MANAGE, TAB_BACKUP, TAB_SESSIONS];
+      return [TAB_DAILY, TAB_WEEKLY, TAB_STATS, TAB_MANAGE, TAB_BACKUP];
     }
     const base = [TAB_DAILY, TAB_WEEKLY, TAB_STATS];
     if (sharedCanManageProducts) base.push(TAB_MANAGE);
@@ -215,6 +214,15 @@ export default function App() {
       setActiveTab('daily');
     }
   }, [navTabs, activeTab]);
+
+  useEffect(() => {
+    if (!sessionsOverlayOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [sessionsOverlayOpen]);
 
   const activeStore = useMemo(
     () => data.stores.find((s) => s.id === activeStoreId) ?? data.stores[0],
@@ -611,7 +619,8 @@ export default function App() {
     const handleRevoked = () => {
       if (isOwnerInspectingSession) {
         setInspectedSession(null);
-        setActiveTab('sessions');
+        setActiveTab('daily');
+        setSessionsOverlayOpen(true);
         showToast('Cette session a été désactivée ou supprimée');
       } else {
         clearActiveSessionPointer();
@@ -1236,6 +1245,7 @@ export default function App() {
     setActiveStoreId(session.accessHash);
     setWeekOffset(0);
     setActiveTab('daily');
+    setSessionsOverlayOpen(false);
     showToast(`Session ouverte : ${session.label}`);
   };
 
@@ -1244,7 +1254,8 @@ export default function App() {
     setInspectedSession(null);
     setActiveStoreId('');
     setWeekOffset(0);
-    setActiveTab('sessions');
+    setActiveTab('daily');
+    setSessionsOverlayOpen(true);
   };
 
   const handleToggleSessionActive = async (session: OwnerSessionRecord, active: boolean) => {
@@ -1295,6 +1306,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     setAccountMenuOpen(false);
+    setSessionsOverlayOpen(false);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       await flushAllPendingWrites().catch(() => {});
     } else {
@@ -1406,9 +1418,15 @@ export default function App() {
             <div className="relative flex items-center shrink-0">
               <button
                 type="button"
-                onClick={() => setAccountMenuOpen((o) => !o)}
-                aria-expanded={accountMenuOpen}
-                aria-label="Menu du compte"
+                onClick={() => {
+                  if (isOwner) {
+                    setSessionsOverlayOpen(true);
+                  } else {
+                    setAccountMenuOpen((o) => !o);
+                  }
+                }}
+                aria-expanded={isOwner ? sessionsOverlayOpen : accountMenuOpen}
+                aria-label={isOwner ? 'Ouvrir mes sessions et mon compte' : 'Menu de la session'}
                 className="flex min-h-[40px] items-center gap-2 rounded-full border border-[#dce8df] bg-white p-1 pr-3 text-sm font-medium text-[#14231b] transition-colors hover:bg-[#f4f7f4] cursor-pointer whitespace-nowrap"
               >
                 {ownerUser?.photoURL ? (
@@ -1428,7 +1446,7 @@ export default function App() {
                 </span>
               </button>
 
-              {accountMenuOpen && (
+              {!isOwner && accountMenuOpen && (
                 <>
                   <div
                     className="fixed inset-0 z-40"
@@ -1439,9 +1457,7 @@ export default function App() {
                     <div className="border-b border-[#e8f0ea] pb-3">
                       <p className="truncate text-sm font-semibold text-[#14231b]">{headerName}</p>
                       <p className="truncate text-xs text-[#52655a]">{headerSub}</p>
-                      <p className="mt-1 text-[11px] font-medium text-[#075b35]">
-                        {isOwner ? 'Compte propriétaire' : 'Session active'}
-                      </p>
+                      <p className="mt-1 text-[11px] font-medium text-[#075b35]">Session active</p>
                     </div>
                     <div className="mt-3 flex flex-col gap-2">
                       <div className="flex justify-stretch [&>button]:w-full [&>button]:justify-center">
@@ -1453,7 +1469,7 @@ export default function App() {
                         className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#f4c7c3] bg-[#fff0ee] px-3 text-sm font-medium text-[#b42318] transition-colors hover:bg-[#fee2de] cursor-pointer"
                       >
                         <LogOut className="h-4 w-4" aria-hidden="true" />
-                        {isOwner ? 'Se déconnecter' : 'Quitter la session'}
+                        Quitter la session
                       </button>
                     </div>
                   </div>
@@ -1531,21 +1547,8 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'sessions' && isOwner ? (
-            <SessionsView
-              sessions={ownerSessions}
-              ownerStores={ownerStoresCache}
-              activeSessionId={inspectedSession?.id ?? null}
-              onCreateSession={handleCreateSession}
-              onOpenSession={(s) => void handleOpenSession(s)}
-              onToggleActive={handleToggleSessionActive}
-              onToggleManageProducts={handleToggleSessionManageProducts}
-              onRotateCredentials={handleRotateSession}
-              onDeleteSession={handleDeleteSession}
-            />
-          ) : (
-            <>
-              <div className="mb-5 flex flex-col gap-4 rounded-2xl bg-gradient-to-br from-[#064b2d] to-[#0b7a4b] p-5 text-white sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <>
+            <div className="mb-5 flex flex-col gap-4 rounded-2xl bg-gradient-to-br from-[#064b2d] to-[#0b7a4b] p-5 text-white sm:flex-row sm:items-center sm:justify-between sm:p-6">
                 <div>
                   <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
                     {activeStore && isSharedMode ? activeStore.name : 'Suivi de vos recettes'}
@@ -1617,6 +1620,7 @@ export default function App() {
                       onComponentChange={handleComponentChange}
                       onSaveNotice={handleForceSaveDay}
                       onClearDay={handleClearDay}
+                      onNotify={showToast}
                     />
                   )}
 
@@ -1634,6 +1638,7 @@ export default function App() {
                         setActiveTab('daily');
                         window.scrollTo({top: 0, behavior: 'smooth'});
                       }}
+                      onNotify={showToast}
                     />
                   )}
 
@@ -1643,6 +1648,7 @@ export default function App() {
                       anchorDateIso={dateIso}
                       settings={data.settings}
                       weekOffset={weekOffset}
+                      onNotify={showToast}
                     />
                   )}
 
@@ -1678,8 +1684,7 @@ export default function App() {
                   )}
                 </>
               )}
-            </>
-          )}
+          </>
         </main>
 
         <footer className="hidden border-t border-[#dce8df] bg-white md:block">
@@ -1777,6 +1782,85 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        )}
+
+        {sessionsOverlayOpen && isOwner && (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-[#14231b]/55 backdrop-blur-xs sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sessions et compte propriétaire"
+            onClick={() => setSessionsOverlayOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-[94dvh] w-full max-w-[1040px] flex-col overflow-hidden rounded-t-2xl border border-[#dce8df] bg-[#f4f7f4] shadow-2xl sm:h-auto sm:max-h-[90vh] sm:rounded-2xl"
+            >
+              <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-[#dce8df] bg-white px-4 py-3.5 sm:px-6">
+                <div className="flex min-w-0 items-center gap-3">
+                  {ownerUser?.photoURL ? (
+                    <img
+                      src={ownerUser.photoURL}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-[#eaf6ef]"
+                    />
+                  ) : (
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#075b35] text-sm font-bold text-white">
+                      {headerInitial}
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-base font-bold text-[#14231b]">
+                      {headerName}
+                    </p>
+                    <p className="truncate text-xs text-[#52655a]">
+                      {headerSub} · Compte propriétaire
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="hidden sm:block">
+                    <PWAInstallButton />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#f4c7c3] bg-[#fff0ee] px-3 text-xs font-medium text-[#b42318] transition-colors hover:bg-[#fee2de] cursor-pointer whitespace-nowrap"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    Se déconnecter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionsOverlayOpen(false)}
+                    aria-label="Fermer"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#dce8df] bg-white text-[#4e6156] transition-colors hover:bg-[#eaf6ef] hover:text-[#14231b] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                <div className="mb-4 sm:hidden [&>button]:w-full [&>button]:justify-center">
+                  <PWAInstallButton />
+                </div>
+                <SessionsView
+                  sessions={ownerSessions}
+                  ownerStores={ownerStoresCache}
+                  activeSessionId={inspectedSession?.id ?? null}
+                  onCreateSession={handleCreateSession}
+                  onOpenSession={(s) => void handleOpenSession(s)}
+                  onToggleActive={handleToggleSessionActive}
+                  onToggleManageProducts={handleToggleSessionManageProducts}
+                  onRotateCredentials={handleRotateSession}
+                  onDeleteSession={handleDeleteSession}
+                />
+              </div>
+            </div>
           </div>
         )}
 

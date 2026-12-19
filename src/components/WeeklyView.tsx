@@ -1,5 +1,6 @@
-import {ChevronLeft, ChevronRight} from 'lucide-react';
-import {useMemo} from 'react';
+import {ChevronLeft, ChevronRight, FileDown} from 'lucide-react';
+import {useMemo, useState} from 'react';
+import {exportWeeklyPdf, getDefaultWeeklyPdfName} from '../services/pdfService';
 import type {AppSettings, Store} from '../types/alimentation';
 import {
   DAY_NAMES,
@@ -8,6 +9,7 @@ import {
   getWeekDates,
   parseIsoDate,
 } from '../utils/storage';
+import {PdfExportModal} from './PdfExportModal';
 
 interface WeeklyViewProps {
   store: Store;
@@ -18,6 +20,7 @@ interface WeeklyViewProps {
   onResetWeek: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onJumpToDate: (dateIso: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 export function WeeklyView({
@@ -29,7 +32,30 @@ export function WeeklyView({
   onResetWeek,
   onUpdateSettings,
   onJumpToDate,
+  onNotify,
 }: WeeklyViewProps) {
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const defaultPdfName = useMemo(
+    () => getDefaultWeeklyPdfName(store.name, anchorDateIso, settings, weekOffset),
+    [store.name, anchorDateIso, settings, weekOffset]
+  );
+
+  const handleConfirmExportPdf = async (filename: string) => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportWeeklyPdf(store, anchorDateIso, settings, weekOffset, filename);
+      setPdfModalOpen(false);
+      onNotify?.('PDF hebdomadaire téléchargé');
+    } catch {
+      onNotify?.('Impossible de générer le PDF pour le moment');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const weekDates = useMemo(
     () => getWeekDates(anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset),
     [anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset]
@@ -116,6 +142,15 @@ export function WeeklyView({
                 Cette semaine
               </button>
             )}
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={() => setPdfModalOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#075b35] px-3.5 text-xs font-medium text-white transition-colors hover:bg-[#064b2d] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+              {exportingPdf ? 'Génération…' : 'Exporter PDF'}
+            </button>
           </div>
         </div>
 
@@ -272,6 +307,15 @@ export function WeeklyView({
           </div>
         </section>
       </div>
+
+      <PdfExportModal
+        open={pdfModalOpen}
+        title="Exporter le bilan hebdomadaire"
+        defaultName={defaultPdfName}
+        exporting={exportingPdf}
+        onConfirm={(filename) => void handleConfirmExportPdf(filename)}
+        onClose={() => setPdfModalOpen(false)}
+      />
     </div>
   );
 }

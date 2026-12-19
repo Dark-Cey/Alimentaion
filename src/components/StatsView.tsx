@@ -1,15 +1,47 @@
-import {useMemo} from 'react';
+import {FileDown} from 'lucide-react';
+import {useMemo, useState} from 'react';
+import {exportWeeklyPdf, getDefaultWeeklyPdfName} from '../services/pdfService';
 import type {AppSettings, Store} from '../types/alimentation';
 import {formatMoney, getProductValue, getWeekDates, parseIsoDate} from '../utils/storage';
+import {PdfExportModal} from './PdfExportModal';
 
 interface StatsViewProps {
   store: Store;
   anchorDateIso: string;
   settings: AppSettings;
   weekOffset: number;
+  onNotify?: (message: string) => void;
 }
 
-export function StatsView({store, anchorDateIso, settings, weekOffset}: StatsViewProps) {
+export function StatsView({
+  store,
+  anchorDateIso,
+  settings,
+  weekOffset,
+  onNotify,
+}: StatsViewProps) {
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const defaultPdfName = useMemo(
+    () => getDefaultWeeklyPdfName(store.name, anchorDateIso, settings, weekOffset),
+    [store.name, anchorDateIso, settings, weekOffset]
+  );
+
+  const handleConfirmExportPdf = async (filename: string) => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportWeeklyPdf(store, anchorDateIso, settings, weekOffset, filename);
+      setPdfModalOpen(false);
+      onNotify?.('PDF des statistiques téléchargé');
+    } catch {
+      onNotify?.('Impossible de générer le PDF pour le moment');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const weekDates = useMemo(
     () => getWeekDates(anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset),
     [anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset]
@@ -110,13 +142,24 @@ export function StatsView({store, anchorDateIso, settings, weekOffset}: StatsVie
 
       {/* Ranked table */}
       <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
-        <div className="mb-4">
-          <h2 className="font-display text-lg font-bold text-[#14231b]">
-            Classement hebdomadaire par recettes
-          </h2>
-          <p className="mt-0.5 text-xs text-[#52655a]">
-            Le classement est basé sur les recettes en FCFA, pas sur les quantités vendues.
-          </p>
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#14231b]">
+              Classement hebdomadaire par recettes
+            </h2>
+            <p className="mt-0.5 text-xs text-[#52655a]">
+              Le classement est basé sur les recettes en FCFA, pas sur les quantités vendues.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => setPdfModalOpen(true)}
+            className="inline-flex min-h-[40px] self-start items-center gap-1.5 rounded-lg bg-[#eaf6ef] px-3.5 text-xs font-medium text-[#075b35] transition-colors hover:bg-[#d8efe2] disabled:opacity-60 cursor-pointer whitespace-nowrap sm:self-auto"
+          >
+            <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+            {exportingPdf ? 'Génération…' : 'Exporter en PDF'}
+          </button>
         </div>
 
         <div className="overflow-x-auto">
@@ -152,6 +195,15 @@ export function StatsView({store, anchorDateIso, settings, weekOffset}: StatsVie
           </table>
         </div>
       </section>
+
+      <PdfExportModal
+        open={pdfModalOpen}
+        title="Exporter les statistiques"
+        defaultName={defaultPdfName}
+        exporting={exportingPdf}
+        onConfirm={(filename) => void handleConfirmExportPdf(filename)}
+        onClose={() => setPdfModalOpen(false)}
+      />
     </div>
   );
 }
