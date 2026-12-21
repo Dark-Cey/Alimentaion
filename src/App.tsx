@@ -12,6 +12,7 @@ import {
   MessageCircle,
   Plus,
   Store as StoreIcon,
+  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {DailyView} from './components/DailyView';
 import {ManageView} from './components/ManageView';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PrintReport} from './components/PrintReport';
+import {ProfitsView} from './components/ProfitsView';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {SessionsView} from './components/SessionsView';
 import {StatsView} from './components/StatsView';
@@ -105,6 +107,7 @@ import {countRecordedDays, createStore, loadData, saveData, todayIso, uid} from 
 
 const TAB_DAILY = {id: 'daily' as AppTab, label: 'Saisie', shortLabel: 'Saisie', icon: ClipboardList};
 const TAB_WEEKLY = {id: 'weekly' as AppTab, label: 'Semaine', shortLabel: 'Semaine', icon: CalendarDays};
+const TAB_PROFITS = {id: 'profits' as AppTab, label: 'Bénéfices', shortLabel: 'Bénéfices', icon: TrendingUp};
 const TAB_STATS = {id: 'stats' as AppTab, label: 'Statistiques', shortLabel: 'Stats', icon: BarChart3};
 const TAB_MANAGE = {id: 'manage' as AppTab, label: 'Boutiques', shortLabel: 'Boutiques', icon: StoreIcon};
 const TAB_BACKUP = {id: 'backup' as AppTab, label: 'Sauvegarde', shortLabel: 'Backup', icon: HardDriveDownload};
@@ -239,9 +242,9 @@ export default function App() {
     Array<{id: AppTab; label: string; shortLabel: string; icon: ComponentType<{className?: string}>}>
   >(() => {
     if (isOwner) {
-      return [TAB_DAILY, TAB_WEEKLY, TAB_STATS, TAB_MANAGE, TAB_BACKUP];
+      return [TAB_DAILY, TAB_WEEKLY, TAB_PROFITS, TAB_STATS, TAB_MANAGE, TAB_BACKUP];
     }
-    const base = [TAB_DAILY, TAB_WEEKLY, TAB_STATS];
+    const base = [TAB_DAILY, TAB_WEEKLY, TAB_PROFITS, TAB_STATS];
     if (sharedCanManageProducts || sharedCanManageStores) base.push(TAB_MANAGE);
     return base;
   }, [isOwner, sharedCanManageProducts, sharedCanManageStores]);
@@ -2101,6 +2104,17 @@ export default function App() {
                         window.scrollTo({top: 0, behavior: 'smooth'});
                       }}
                       onNotify={showToast}
+                    />
+                  )}
+
+                  {activeTab === 'profits' && (
+                    <ProfitsView
+                      store={activeStore}
+                      anchorDateIso={dateIso}
+                      settings={data.settings}
+                      weekOffset={weekOffset}
+                      onShiftWeek={(delta) => setWeekOffset((o) => o + delta)}
+                      onResetWeek={() => setWeekOffset(0)}
                     />
                   )}
 
