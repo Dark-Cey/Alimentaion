@@ -19,6 +19,8 @@ export interface Store {
   name: string;
   products: Product[];
   sales: Record<string, DaySales>;
+  profitProductId?: string;
+  profitPercent?: number;
 }
 
 export interface AppSettings {

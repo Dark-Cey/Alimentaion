@@ -418,6 +418,12 @@ export async function rotateSessionCredentials(
       label: cleanLabel,
       name: typeof oldData.name === 'string' && oldData.name.trim() ? oldData.name : cleanLabel,
       products: Array.isArray(oldData.products) ? sanitizeProducts(oldData.products as Product[]) : [],
+      ...(typeof oldData.profitProductId === 'string'
+        ? {profitProductId: oldData.profitProductId.slice(0, 128)}
+        : {}),
+      ...(typeof oldData.profitPercent === 'number' && Number.isFinite(oldData.profitPercent)
+        ? {profitPercent: Math.min(100, Math.max(0, oldData.profitPercent))}
+        : {}),
       active: session.active,
       canManageProducts: session.canManageProducts,
       canManageStores: session.canManageStores,
@@ -458,6 +464,12 @@ export async function rotateSessionCredentials(
         ownerId: ownerUid,
         name: typeof ex.name === 'string' && ex.name.trim() ? ex.name.trim().slice(0, MAX_STORE_NAME) : 'Boutique',
         products: Array.isArray(ex.products) ? sanitizeProducts(ex.products as Product[]) : [],
+        ...(typeof ex.profitProductId === 'string'
+          ? {profitProductId: ex.profitProductId.slice(0, 128)}
+          : {}),
+        ...(typeof ex.profitPercent === 'number' && Number.isFinite(ex.profitPercent)
+          ? {profitPercent: Math.min(100, Math.max(0, ex.profitPercent))}
+          : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -633,6 +645,8 @@ export interface SharedStoreSnapshot {
   label: string;
   name: string;
   products: Product[];
+  profitProductId?: string;
+  profitPercent?: number;
   active: boolean;
   canManageProducts: boolean;
   canManageStores: boolean;
@@ -670,6 +684,12 @@ export function subscribeSharedStore(
           label: typeof raw.label === 'string' ? raw.label : 'Session',
           name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Boutique',
           products: Array.isArray(raw.products) ? (raw.products as Product[]) : [],
+          ...(typeof raw.profitProductId === 'string'
+            ? {profitProductId: raw.profitProductId}
+            : {}),
+          ...(typeof raw.profitPercent === 'number' && Number.isFinite(raw.profitPercent)
+            ? {profitPercent: raw.profitPercent}
+            : {}),
           active: raw.active === true,
           canManageProducts: Boolean(raw.canManageProducts),
           canManageStores: Boolean(raw.canManageStores),
@@ -935,6 +955,25 @@ export async function fetchSharedStoreSnapshotForExport(
   }
 }
 
+export async function updateSharedStoreProfitSettingsDoc(
+  accessHash: string,
+  patch: {profitProductId?: string; profitPercent?: number}
+): Promise<void> {
+  const path = `sharedStores/${accessHash}`;
+  const payload: Record<string, unknown> = {updatedAt: serverTimestamp()};
+  if (typeof patch.profitProductId === 'string') {
+    payload.profitProductId = patch.profitProductId.slice(0, 128);
+  }
+  if (typeof patch.profitPercent === 'number' && Number.isFinite(patch.profitPercent)) {
+    payload.profitPercent = Math.min(100, Math.max(0, patch.profitPercent));
+  }
+  try {
+    await updateDoc(doc(db, 'sharedStores', accessHash), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export function subscribeSharedExtraStores(
   accessHash: string,
   ownerId: string,
@@ -953,6 +992,10 @@ export function subscribeSharedExtraStores(
           id: storeDoc.id,
           name: typeof sd.name === 'string' && sd.name.trim() ? sd.name.trim() : 'Boutique',
           products: Array.isArray(sd.products) ? (sd.products as Product[]) : [],
+          ...(typeof sd.profitProductId === 'string' ? {profitProductId: sd.profitProductId} : {}),
+          ...(typeof sd.profitPercent === 'number' && Number.isFinite(sd.profitPercent)
+            ? {profitPercent: sd.profitPercent}
+            : {}),
         };
       });
       onStores(items, snapshot.metadata.fromCache);
@@ -1046,6 +1089,26 @@ export async function updateSharedExtraStoreProductsDoc(
       products: sanitizeProducts(products),
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSharedExtraStoreProfitSettingsDoc(
+  accessHash: string,
+  storeId: string,
+  patch: {profitProductId?: string; profitPercent?: number}
+): Promise<void> {
+  const path = `sharedStores/${accessHash}/extraStores/${storeId}`;
+  const payload: Record<string, unknown> = {updatedAt: serverTimestamp()};
+  if (typeof patch.profitProductId === 'string') {
+    payload.profitProductId = patch.profitProductId.slice(0, 128);
+  }
+  if (typeof patch.profitPercent === 'number' && Number.isFinite(patch.profitPercent)) {
+    payload.profitPercent = Math.min(100, Math.max(0, patch.profitPercent));
+  }
+  try {
+    await updateDoc(doc(db, 'sharedStores', accessHash, 'extraStores', storeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

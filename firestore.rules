@@ -67,13 +67,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidProfitPercent(n) {
+      return (n is int || n is float) && n >= 0 && n <= 100;
+    }
+
     function isValidStore(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'products', 'profitProductId', 'profitPercent', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.products is list && data.products.size() <= 150
         && (data.products.size() == 0 || data.products[0] is map)
+        && (!('profitProductId' in data) || (data.profitProductId is string && data.profitProductId.size() <= 128))
+        && (!('profitPercent' in data) || isValidProfitPercent(data.profitPercent))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -118,7 +124,7 @@ service cloud.firestore {
 
     function isValidSharedStore(data, accessHash) {
       return data.keys().hasAll(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'weekStart', 'weekEnd', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'canManageStores', 'ownerWhatsApp', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionId', 'sessionCode', 'label', 'name', 'products', 'profitProductId', 'profitPercent', 'active', 'canManageProducts', 'canManageStores', 'ownerWhatsApp', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && isValidId(data.sessionId)
         && isValidSessionCode(data.sessionCode)
@@ -126,6 +132,8 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.products is list && data.products.size() <= 150
         && (data.products.size() == 0 || data.products[0] is map)
+        && (!('profitProductId' in data) || (data.profitProductId is string && data.profitProductId.size() <= 128))
+        && (!('profitPercent' in data) || isValidProfitPercent(data.profitPercent))
         && data.active is bool
         && data.canManageProducts is bool
         && (!('canManageStores' in data) || data.canManageStores is bool)
@@ -141,12 +149,14 @@ service cloud.firestore {
 
     function isValidExtraSharedStore(data, accessHash) {
       return data.keys().hasAll(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'products', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'products', 'profitProductId', 'profitPercent', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == get(/databases/$(database)/documents/sharedStores/$(accessHash)).data.ownerId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.products is list && data.products.size() <= 150
         && (data.products.size() == 0 || data.products[0] is map)
+        && (!('profitProductId' in data) || (data.profitProductId is string && data.profitProductId.size() <= 128))
+        && (!('profitPercent' in data) || isValidProfitPercent(data.profitPercent))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -223,7 +233,8 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['profitProductId', 'profitPercent', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'profitProductId', 'profitPercent', 'updatedAt'])
           );
 
         allow delete: if isValidId(userId) && isValidId(storeId) && isAdmin();
@@ -298,7 +309,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'label', 'name', 'products', 'active', 'canManageProducts', 'canManageStores', 'ownerWhatsApp', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['sessionCode', 'label', 'name', 'products', 'profitProductId', 'profitPercent', 'active', 'canManageProducts', 'canManageStores', 'ownerWhatsApp', 'weekStart', 'weekEnd', 'validFrom', 'validUntil', 'updatedAt']))
           || (
             existing().active == true
             && incoming().sessionCode == existing().sessionCode
@@ -309,7 +320,8 @@ service cloud.firestore {
             && incoming().weekStart == existing().weekStart
             && incoming().weekEnd == existing().weekEnd
             && (
-              (existing().canManageProducts == true && incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['profitProductId', 'profitPercent', 'updatedAt'])
+              || (existing().canManageProducts == true && incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt']))
               || (existing().get('canManageStores', false) == true && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']))
               || (existing().canManageProducts == true && existing().get('canManageStores', false) == true && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'updatedAt']))
             )
@@ -387,7 +399,8 @@ service cloud.firestore {
             || (
               isActiveSharedStore(accessHash)
               && (
-                (canSessionManageProducts(accessHash) && incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt']))
+                incoming().diff(existing()).affectedKeys().hasOnly(['profitProductId', 'profitPercent', 'updatedAt'])
+                || (canSessionManageProducts(accessHash) && incoming().diff(existing()).affectedKeys().hasOnly(['products', 'updatedAt']))
                 || (canSessionManageStores(accessHash) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']))
                 || (canSessionManageProducts(accessHash) && canSessionManageStores(accessHash) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'products', 'updatedAt']))
               )

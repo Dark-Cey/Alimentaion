@@ -1,5 +1,5 @@
 import {ChevronLeft, ChevronRight, Percent} from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import type {AppSettings, Store} from '../types/alimentation';
 import {formatMoney, getProductValue, getWeekDates, parseIsoDate} from '../utils/storage';
 
@@ -10,6 +10,7 @@ interface ProfitsViewProps {
   weekOffset: number;
   onShiftWeek: (delta: number) => void;
   onResetWeek: () => void;
+  onUpdateProfitSettings?: (patch: {profitProductId?: string; profitPercent?: number}) => void;
 }
 
 const PCT_STORAGE_PREFIX = 'alimentation_profit_pct_v1_';
@@ -60,6 +61,20 @@ function saveProductId(storeId: string, productId: string): void {
   }
 }
 
+function resolveInitialPercent(store: Store): string {
+  if (typeof store.profitPercent === 'number' && Number.isFinite(store.profitPercent)) {
+    return String(Math.min(100, Math.max(0, store.profitPercent)));
+  }
+  return loadSavedPercent(store.id);
+}
+
+function resolveInitialProductId(store: Store): string {
+  if (typeof store.profitProductId === 'string' && store.profitProductId.length > 0) {
+    return store.profitProductId;
+  }
+  return loadSavedProductId(store.id);
+}
+
 export function ProfitsView({
   store,
   anchorDateIso,
@@ -67,16 +82,39 @@ export function ProfitsView({
   weekOffset,
   onShiftWeek,
   onResetWeek,
+  onUpdateProfitSettings,
 }: ProfitsViewProps) {
-  const [percentInput, setPercentInput] = useState<string>(() => loadSavedPercent(store.id));
+  const [percentInput, setPercentInput] = useState<string>(() => resolveInitialPercent(store));
   const [selectedProductId, setSelectedProductId] = useState<string>(() =>
-    loadSavedProductId(store.id)
+    resolveInitialProductId(store)
   );
+  const isEditingPercentRef = useRef(false);
 
+  // Reset local state when switching stores
   useEffect(() => {
-    setPercentInput(loadSavedPercent(store.id));
-    setSelectedProductId(loadSavedProductId(store.id));
+    isEditingPercentRef.current = false;
+    setPercentInput(resolveInitialPercent(store));
+    setSelectedProductId(resolveInitialProductId(store));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.id]);
+
+  // Keep synced with remote percentage updates when user is not actively typing
+  useEffect(() => {
+    if (typeof store.profitPercent !== 'number' || !Number.isFinite(store.profitPercent)) return;
+    const clamped = Math.min(100, Math.max(0, store.profitPercent));
+    const remoteStr = String(clamped);
+    savePercent(store.id, remoteStr);
+    if (!isEditingPercentRef.current) {
+      setPercentInput(remoteStr);
+    }
+  }, [store.id, store.profitPercent]);
+
+  // Keep synced with remote selected article updates
+  useEffect(() => {
+    if (typeof store.profitProductId !== 'string' || store.profitProductId.length === 0) return;
+    saveProductId(store.id, store.profitProductId);
+    setSelectedProductId(store.profitProductId);
+  }, [store.id, store.profitProductId]);
 
   // Keep selectedProductId valid if products change or store has a fresh list
   const resolvedSelectedProduct = useMemo(() => {
@@ -99,17 +137,34 @@ export function ProfitsView({
     }
     setPercentInput(next);
     savePercent(store.id, next);
+
+    const isComplete = next !== '' && !next.endsWith('.') && !next.endsWith(',');
+    if (isComplete) {
+      onUpdateProfitSettings?.({profitPercent: parsePercentInput(next)});
+    }
+  };
+
+  const handlePercentBlur = () => {
+    isEditingPercentRef.current = false;
+    const numeric = parsePercentInput(percentInput);
+    const normalized = String(numeric);
+    setPercentInput(normalized);
+    savePercent(store.id, normalized);
+    onUpdateProfitSettings?.({profitPercent: numeric});
   };
 
   const handlePresetClick = (value: number) => {
+    isEditingPercentRef.current = false;
     const str = String(value);
     setPercentInput(str);
     savePercent(store.id, str);
+    onUpdateProfitSettings?.({profitPercent: value});
   };
 
   const handleSelectProduct = (productId: string) => {
     setSelectedProductId(productId);
     saveProductId(store.id, productId);
+    onUpdateProfitSettings?.({profitProductId: productId});
   };
 
   const weekDates = useMemo(
@@ -262,6 +317,10 @@ export function ProfitsView({
                       type="text"
                       inputMode="decimal"
                       value={percentInput}
+                      onFocus={() => {
+                        isEditingPercentRef.current = true;
+                      }}
+                      onBlur={handlePercentBlur}
                       onChange={(e) => handlePercentChange(e.target.value)}
                       placeholder="Ex. 10"
                       className="min-h-[46px] w-full rounded-lg border border-[#cbd9ce] bg-white pl-3.5 pr-10 font-mono text-lg font-bold text-[#14231b] placeholder:text-[#74877c] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"

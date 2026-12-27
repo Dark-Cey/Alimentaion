@@ -46,6 +46,7 @@ import {
   subscribeUserProfile,
   updateStoreNameDoc,
   updateStoreProductsDoc,
+  updateStoreProfitSettingsDoc,
   updateUserWeekSettings,
 } from './services/firestoreService';
 import {
@@ -72,8 +73,10 @@ import {
   updateSessionValidity,
   updateSharedExtraStoreNameDoc,
   updateSharedExtraStoreProductsDoc,
+  updateSharedExtraStoreProfitSettingsDoc,
   updateSharedStoreNameDoc,
   updateSharedStoreProductsDoc,
+  updateSharedStoreProfitSettingsDoc,
   updateSharedStoreWeekSettingsDoc,
   verifySessionStatusByHash,
 } from './services/sessionService';
@@ -216,6 +219,19 @@ export default function App() {
       {mode: 'owner' | 'shared'; ownerId: string; accessHash?: string; products: Product[]}
     >
   >({});
+  const storeProfitTimersRef = useRef<Record<string, number>>({});
+  const pendingStoreProfitRef = useRef<
+    Record<
+      string,
+      {
+        mode: 'owner' | 'shared';
+        ownerId: string;
+        accessHash?: string;
+        profitProductId?: string;
+        profitPercent?: number;
+      }
+    >
+  >({});
   const createdDefaultRef = useRef<string | null>(null);
 
   const isOwner = useMemo(() => isOwnerAdmin(ownerUser), [ownerUser]);
@@ -297,8 +313,16 @@ export default function App() {
     const saleKeys = Object.keys(pendingPatchesRef.current);
     const nameKeys = Object.keys(pendingStoreNamesRef.current);
     const prodKeys = Object.keys(pendingStoreProductsRef.current);
+    const profitKeys = Object.keys(pendingStoreProfitRef.current);
 
-    if (saleKeys.length === 0 && nameKeys.length === 0 && prodKeys.length === 0) return;
+    if (
+      saleKeys.length === 0 &&
+      nameKeys.length === 0 &&
+      prodKeys.length === 0 &&
+      profitKeys.length === 0
+    ) {
+      return;
+    }
 
     const tasks: Array<Promise<void>> = [];
 
@@ -382,6 +406,31 @@ export default function App() {
           );
         } else {
           tasks.push(updateStoreProductsDoc(item.ownerId, key, item.products));
+        }
+      }
+    }
+
+    for (const key of profitKeys) {
+      const timer = storeProfitTimersRef.current[key];
+      if (timer) window.clearTimeout(timer);
+      delete storeProfitTimersRef.current[key];
+      const item = pendingStoreProfitRef.current[key];
+      delete pendingStoreProfitRef.current[key];
+      if (item) {
+        const patch: {profitProductId?: string; profitPercent?: number} = {};
+        if (item.profitProductId !== undefined) patch.profitProductId = item.profitProductId;
+        if (item.profitPercent !== undefined) patch.profitPercent = item.profitPercent;
+        if (patch.profitProductId !== undefined || patch.profitPercent !== undefined) {
+          if (item.mode === 'shared') {
+            const isExtra = item.accessHash && key !== item.accessHash;
+            tasks.push(
+              isExtra && item.accessHash
+                ? updateSharedExtraStoreProfitSettingsDoc(item.accessHash, key, patch)
+                : updateSharedStoreProfitSettingsDoc(key, patch)
+            );
+          } else {
+            tasks.push(updateStoreProfitSettingsDoc(item.ownerId, key, patch));
+          }
         }
       }
     }
@@ -619,11 +668,22 @@ export default function App() {
             const existing = prevById.get(rs.id);
             const nameItem = pendingStoreNamesRef.current[rs.id];
             const productsItem = pendingStoreProductsRef.current[rs.id];
+            const profitItem = pendingStoreProfitRef.current[rs.id];
             return {
               id: rs.id,
               name: nameItem && nameItem.mode === 'owner' ? nameItem.name : rs.name,
               products:
                 productsItem && productsItem.mode === 'owner' ? productsItem.products : rs.products,
+              profitProductId:
+                profitItem &&
+                profitItem.mode === 'owner' &&
+                profitItem.profitProductId !== undefined
+                  ? profitItem.profitProductId
+                  : rs.profitProductId,
+              profitPercent:
+                profitItem && profitItem.mode === 'owner' && profitItem.profitPercent !== undefined
+                  ? profitItem.profitPercent
+                  : rs.profitPercent,
               sales: existing?.sales ?? {},
             };
           });
@@ -729,6 +789,7 @@ export default function App() {
           const extraStores = prev.stores.filter((s) => s.id !== hash);
           const nameItem = pendingStoreNamesRef.current[hash];
           const productsItem = pendingStoreProductsRef.current[hash];
+          const profitItem = pendingStoreProfitRef.current[hash];
           return {
             version: 1,
             settings: {weekStart: remote.weekStart, weekEnd: remote.weekEnd},
@@ -740,6 +801,18 @@ export default function App() {
                   productsItem && productsItem.mode === 'shared'
                     ? productsItem.products
                     : remote.products,
+                profitProductId:
+                  profitItem &&
+                  profitItem.mode === 'shared' &&
+                  profitItem.profitProductId !== undefined
+                    ? profitItem.profitProductId
+                    : remote.profitProductId,
+                profitPercent:
+                  profitItem &&
+                  profitItem.mode === 'shared' &&
+                  profitItem.profitPercent !== undefined
+                    ? profitItem.profitPercent
+                    : remote.profitPercent,
                 sales: existing?.sales ?? {},
               },
               ...extraStores,
@@ -799,11 +872,24 @@ export default function App() {
             const existing = prevById.get(rs.id);
             const nameItem = pendingStoreNamesRef.current[rs.id];
             const productsItem = pendingStoreProductsRef.current[rs.id];
+            const profitItem = pendingStoreProfitRef.current[rs.id];
             return {
               id: rs.id,
               name: nameItem && nameItem.mode === 'shared' ? nameItem.name : rs.name,
               products:
                 productsItem && productsItem.mode === 'shared' ? productsItem.products : rs.products,
+              profitProductId:
+                profitItem &&
+                profitItem.mode === 'shared' &&
+                profitItem.profitProductId !== undefined
+                  ? profitItem.profitProductId
+                  : rs.profitProductId,
+              profitPercent:
+                profitItem &&
+                profitItem.mode === 'shared' &&
+                profitItem.profitPercent !== undefined
+                  ? profitItem.profitPercent
+                  : rs.profitPercent,
               sales: existing?.sales ?? {},
             };
           });
@@ -1097,6 +1183,61 @@ export default function App() {
 
         void p.then(() => markSaved(false)).catch(reportSyncFailure);
       }, 700);
+    },
+    [isSharedMode, sharedOwnerId, activeSharedHash, ownerUser, markSaved, reportSyncFailure]
+  );
+
+  const scheduleStoreProfitSync = useCallback(
+    (storeId: string, patch: {profitProductId?: string; profitPercent?: number}) => {
+      const mode: 'owner' | 'shared' = isSharedMode ? 'shared' : 'owner';
+      const resolvedOwnerId = mode === 'shared' ? sharedOwnerId : ownerUser?.uid ?? '';
+      if (!resolvedOwnerId) return;
+
+      const existing = storeProfitTimersRef.current[storeId];
+      if (existing) window.clearTimeout(existing);
+      const prevPending = pendingStoreProfitRef.current[storeId];
+      pendingStoreProfitRef.current[storeId] = {
+        mode,
+        ownerId: resolvedOwnerId,
+        accessHash: mode === 'shared' ? activeSharedHash : undefined,
+        profitProductId:
+          patch.profitProductId !== undefined
+            ? patch.profitProductId
+            : prevPending?.mode === mode
+              ? prevPending.profitProductId
+              : undefined,
+        profitPercent:
+          patch.profitPercent !== undefined
+            ? patch.profitPercent
+            : prevPending?.mode === mode
+              ? prevPending.profitPercent
+              : undefined,
+      };
+      setSavedLabel('Enregistrement en cours…');
+
+      storeProfitTimersRef.current[storeId] = window.setTimeout(() => {
+        delete storeProfitTimersRef.current[storeId];
+        const item = pendingStoreProfitRef.current[storeId];
+        delete pendingStoreProfitRef.current[storeId];
+        if (!item) return;
+
+        const outPatch: {profitProductId?: string; profitPercent?: number} = {};
+        if (item.profitProductId !== undefined) outPatch.profitProductId = item.profitProductId;
+        if (item.profitPercent !== undefined) outPatch.profitPercent = item.profitPercent;
+        if (outPatch.profitProductId === undefined && outPatch.profitPercent === undefined) return;
+
+        const isExtra =
+          item.mode === 'shared' && item.accessHash && storeId !== item.accessHash;
+
+        const p =
+          item.mode === 'shared'
+            ? isExtra && item.accessHash
+              ? updateSharedExtraStoreProfitSettingsDoc(item.accessHash, storeId, outPatch)
+              : updateSharedStoreProfitSettingsDoc(storeId, outPatch)
+            : updateStoreProfitSettingsDoc(item.ownerId, storeId, outPatch);
+
+        void p.then(() => markSaved(false)).catch(reportSyncFailure);
+      }, 500);
     },
     [isSharedMode, sharedOwnerId, activeSharedHash, ownerUser, markSaved, reportSyncFailure]
   );
@@ -2267,6 +2408,19 @@ export default function App() {
                       weekOffset={weekOffset}
                       onShiftWeek={(delta) => setWeekOffset((o) => o + delta)}
                       onResetWeek={() => setWeekOffset(0)}
+                      onUpdateProfitSettings={(patch) => {
+                        const storeId = activeStore.id;
+                        updateStoreById(storeId, (s) => ({
+                          ...s,
+                          ...(patch.profitProductId !== undefined
+                            ? {profitProductId: patch.profitProductId}
+                            : {}),
+                          ...(patch.profitPercent !== undefined
+                            ? {profitPercent: patch.profitPercent}
+                            : {}),
+                        }));
+                        scheduleStoreProfitSync(storeId, patch);
+                      }}
                     />
                   )}
 

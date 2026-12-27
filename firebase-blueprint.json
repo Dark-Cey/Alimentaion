@@ -78,6 +78,15 @@
           "type": "array",
           "description": "Liste bornée des articles de la boutique (max 150)."
         },
+        "profitProductId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Identifiant de l'article soumis à la commission (optionnel)."
+        },
+        "profitPercent": {
+          "type": "number",
+          "description": "Pourcentage de commission entre 0 et 100 (optionnel)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -236,6 +245,13 @@
         },
         "products": {
           "type": "array"
+        },
+        "profitProductId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "profitPercent": {
+          "type": "number"
         },
         "active": {
           "type": "boolean"

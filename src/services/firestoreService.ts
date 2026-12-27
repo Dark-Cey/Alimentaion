@@ -154,6 +154,10 @@ export async function ensureInitialStore(uid: string): Promise<Store> {
         name: typeof sd.name === 'string' && sd.name.trim() ? sd.name.trim() : 'Ma boutique',
         products: Array.isArray(sd.products) ? (sd.products as Product[]) : [],
         sales: {},
+        ...(typeof sd.profitProductId === 'string' ? {profitProductId: sd.profitProductId} : {}),
+        ...(typeof sd.profitPercent === 'number' && Number.isFinite(sd.profitPercent)
+          ? {profitPercent: sd.profitPercent}
+          : {}),
       };
     }
     const baseStore = createStore('Ma boutique');
@@ -220,6 +224,10 @@ export function subscribeStores(
           id: storeDoc.id,
           name: typeof sd.name === 'string' && sd.name.trim() ? sd.name.trim() : 'Boutique',
           products: Array.isArray(sd.products) ? (sd.products as Product[]) : [],
+          ...(typeof sd.profitProductId === 'string' ? {profitProductId: sd.profitProductId} : {}),
+          ...(typeof sd.profitPercent === 'number' && Number.isFinite(sd.profitPercent)
+            ? {profitPercent: sd.profitPercent}
+            : {}),
         };
       });
       onStores(items, snapshot.metadata.fromCache);
@@ -361,6 +369,26 @@ export async function updateStoreProductsDoc(
       products: sanitizeProducts(products),
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateStoreProfitSettingsDoc(
+  uid: string,
+  storeId: string,
+  patch: {profitProductId?: string; profitPercent?: number}
+): Promise<void> {
+  const path = `users/${uid}/stores/${storeId}`;
+  const payload: Record<string, unknown> = {updatedAt: serverTimestamp()};
+  if (typeof patch.profitProductId === 'string') {
+    payload.profitProductId = patch.profitProductId.slice(0, 128);
+  }
+  if (typeof patch.profitPercent === 'number' && Number.isFinite(patch.profitPercent)) {
+    payload.profitPercent = Math.min(100, Math.max(0, patch.profitPercent));
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid, 'stores', storeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
