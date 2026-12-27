@@ -1472,6 +1472,158 @@ export default function App() {
     }
   };
 
+  const handleDetachComponent = (productId: string, componentId: string) => {
+    if (!activeStore || !canManageActiveProducts) return;
+    const storeId = activeStore.id;
+    const parentProduct = activeStore.products.find((p) => p.id === productId);
+    const comp = parentProduct?.components?.find((c) => c.id === componentId);
+    if (!parentProduct || !comp) return;
+
+    const mode: 'owner' | 'shared' = isSharedMode ? 'shared' : 'owner';
+    const resolvedOwnerId = mode === 'shared' ? sharedOwnerId : ownerUser?.uid ?? '';
+
+    // Flush/clear any queued debounced patches for the detached component so they can't resurrect it
+    for (const key of Object.keys(pendingPatchesRef.current)) {
+      const pending = pendingPatchesRef.current[key];
+      if (
+        pending &&
+        pending.mode === mode &&
+        pending.storeOrHash === storeId &&
+        pending.productId === productId &&
+        pending.componentId === componentId
+      ) {
+        const timer = saleTimersRef.current[key];
+        if (timer) window.clearTimeout(timer);
+        delete saleTimersRef.current[key];
+        delete pendingPatchesRef.current[key];
+      }
+    }
+
+    const newProductId = uid();
+    const newSimpleProduct: Product = {
+      id: newProductId,
+      name: comp.name.trim() || 'Article',
+      type: 'simple',
+    };
+
+    const nextProducts: Product[] = [];
+    for (const p of activeStore.products) {
+      if (p.id === productId) {
+        nextProducts.push({
+          ...p,
+          components: (p.components ?? []).filter((c) => c.id !== componentId),
+        });
+        nextProducts.push(newSimpleProduct);
+      } else {
+        nextProducts.push(p);
+      }
+    }
+
+    const migratedDates: Array<{dateIso: string; amount: number; removeParent: boolean}> = [];
+    const nextSales: typeof activeStore.sales = {};
+
+    for (const [dKey, dayObj] of Object.entries(activeStore.sales)) {
+      const prodEntry = dayObj[productId];
+      if (prodEntry && typeof prodEntry === 'object' && componentId in prodEntry) {
+        const rawVal = Number(prodEntry[componentId]);
+        const amount = Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : 0;
+        const copyEntry = {...prodEntry};
+        delete copyEntry[componentId];
+        const nextDay: DaySales = {...dayObj};
+        const parentEmpty = Object.keys(copyEntry).length === 0;
+        if (parentEmpty) delete nextDay[productId];
+        else nextDay[productId] = copyEntry;
+        if (amount > 0) {
+          nextDay[newProductId] = amount;
+        }
+        nextSales[dKey] = nextDay;
+        migratedDates.push({dateIso: dKey, amount, removeParent: parentEmpty});
+      } else {
+        nextSales[dKey] = dayObj;
+      }
+    }
+
+    updateStoreById(storeId, (s) => ({...s, products: nextProducts, sales: nextSales}));
+
+    const isExtra = mode === 'shared' && Boolean(activeSharedHash) && storeId !== activeSharedHash;
+
+    const persist = async () => {
+      if (mode === 'shared') {
+        if (isExtra && activeSharedHash) {
+          await updateSharedExtraStoreProductsDoc(activeSharedHash, storeId, nextProducts);
+          for (const item of migratedDates) {
+            if (item.amount > 0 && resolvedOwnerId) {
+              await patchSharedExtraSaleEntryDoc(
+                resolvedOwnerId,
+                activeSharedHash,
+                storeId,
+                item.dateIso,
+                newProductId,
+                null,
+                item.amount
+              );
+            }
+            await removeProductFromSharedExtraSaleDoc(
+              activeSharedHash,
+              storeId,
+              item.dateIso,
+              productId,
+              item.removeParent ? null : componentId
+            );
+          }
+        } else {
+          await updateSharedStoreProductsDoc(storeId, nextProducts);
+          for (const item of migratedDates) {
+            if (item.amount > 0 && resolvedOwnerId) {
+              await patchSharedSaleEntryDoc(
+                resolvedOwnerId,
+                storeId,
+                item.dateIso,
+                newProductId,
+                null,
+                item.amount
+              );
+            }
+            await removeProductFromSharedSaleDoc(
+              storeId,
+              item.dateIso,
+              productId,
+              item.removeParent ? null : componentId
+            );
+          }
+        }
+      } else if (ownerUser) {
+        await updateStoreProductsDoc(ownerUser.uid, storeId, nextProducts);
+        for (const item of migratedDates) {
+          if (item.amount > 0) {
+            await patchSaleEntryDoc(
+              ownerUser.uid,
+              storeId,
+              item.dateIso,
+              newProductId,
+              null,
+              item.amount
+            );
+          }
+          await removeProductFromSaleDoc(
+            ownerUser.uid,
+            storeId,
+            item.dateIso,
+            productId,
+            item.removeParent ? null : componentId
+          );
+        }
+      }
+    };
+
+    void persist()
+      .then(() => {
+        markSaved(false);
+        showToast(`« ${newSimpleProduct.name} » déclassé en article simple`);
+      })
+      .catch(reportSyncFailure);
+  };
+
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
     const nextSettings: AppSettings = {...data.settings, ...patch};
     setData((prev) => ({...prev, settings: nextSettings}));
@@ -2149,6 +2301,7 @@ export default function App() {
                       onAddComponent={handleAddComponent}
                       onRenameComponent={handleRenameComponent}
                       onDeleteComponent={handleDeleteComponent}
+                      onDetachComponent={handleDetachComponent}
                     />
                   )}
 

@@ -1,4 +1,4 @@
-import {Plus, Trash2, X} from 'lucide-react';
+import {ArrowUpRight, Plus, Trash2, X} from 'lucide-react';
 import {useState} from 'react';
 import type {Store} from '../types/alimentation';
 import {ConfirmModal} from './ConfirmModal';
@@ -20,6 +20,7 @@ interface ManageViewProps {
   onAddComponent: (productId: string, componentName: string) => void;
   onRenameComponent: (productId: string, componentId: string, name: string) => void;
   onDeleteComponent: (productId: string, componentId: string) => void;
+  onDetachComponent: (productId: string, componentId: string) => void;
 }
 
 export function ManageView({
@@ -39,6 +40,7 @@ export function ManageView({
   onAddComponent,
   onRenameComponent,
   onDeleteComponent,
+  onDetachComponent,
 }: ManageViewProps) {
   const [newStoreName, setNewStoreName] = useState('');
   const [showAddSimple, setShowAddSimple] = useState(false);
@@ -50,6 +52,8 @@ export function ManageView({
   const [pendingDelete, setPendingDelete] = useState<{
     title: string;
     description: string;
+    confirmLabel?: string;
+    destructive?: boolean;
     onConfirm: () => void;
   } | null>(null);
 
@@ -395,7 +399,7 @@ export function ManageView({
                 {isComposed && (
                   <div className="mt-3 space-y-2 rounded-lg border border-[#e3eee6] bg-[#f7faf8] p-3">
                     {components.map((comp) => (
-                      <div key={comp.id} className="flex items-center gap-2">
+                      <div key={comp.id} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                         <input
                           type="text"
                           value={comp.name}
@@ -403,22 +407,45 @@ export function ManageView({
                             onRenameComponent(product.id, comp.id, e.target.value)
                           }
                           aria-label={`Nom du composant ${comp.name}`}
-                          className="min-h-[38px] flex-1 rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none"
+                          className="min-h-[38px] min-w-[140px] flex-1 rounded-lg border border-[#cbd9ce] bg-white px-3 text-sm text-[#14231b] focus:border-[#075b35] focus:outline-none"
                         />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPendingDelete({
-                              title: `Retirer « ${comp.name} » ?`,
-                              description: `Ce composant et ses montants seront supprimés de « ${product.name} ».`,
-                              onConfirm: () => onDeleteComponent(product.id, comp.id),
-                            })
-                          }
-                          aria-label={`Retirer ${comp.name}`}
-                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-[#fff0ee] text-[#b42318] hover:bg-[#fee2de] cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDelete({
+                                title: `Déclasser « ${comp.name} » ?`,
+                                description: `Ce composant sera retiré de « ${product.name} » et transformé en article simple indépendant. Tous ses montants déjà enregistrés seront conservés.`,
+                                confirmLabel: 'Déclasser',
+                                destructive: false,
+                                onConfirm: () => onDetachComponent(product.id, comp.id),
+                              })
+                            }
+                            title={`Déclasser ${comp.name} en article simple (conserve les montants)`}
+                            aria-label={`Déclasser ${comp.name} en article simple`}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#b9dec8] bg-[#eaf6ef] px-2.5 text-xs font-medium text-[#075b35] hover:bg-[#d8efe2] cursor-pointer whitespace-nowrap"
+                          >
+                            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Déclasser</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDelete({
+                                title: `Supprimer « ${comp.name} » ?`,
+                                description: `Ce composant et ses montants seront définitivement supprimés de « ${product.name} ».`,
+                                confirmLabel: 'Supprimer',
+                                destructive: true,
+                                onConfirm: () => onDeleteComponent(product.id, comp.id),
+                              })
+                            }
+                            title={`Supprimer ${comp.name}`}
+                            aria-label={`Supprimer ${comp.name}`}
+                            className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-[#fff0ee] text-[#b42318] hover:bg-[#fee2de] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
 
@@ -463,8 +490,8 @@ export function ManageView({
         open={Boolean(pendingDelete)}
         title={pendingDelete?.title || ''}
         description={pendingDelete?.description || ''}
-        confirmLabel="Supprimer"
-        destructive
+        confirmLabel={pendingDelete?.confirmLabel ?? 'Supprimer'}
+        destructive={pendingDelete?.destructive ?? true}
         onConfirm={() => pendingDelete?.onConfirm()}
         onClose={() => setPendingDelete(null)}
       />

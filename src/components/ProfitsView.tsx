@@ -12,7 +12,8 @@ interface ProfitsViewProps {
   onResetWeek: () => void;
 }
 
-const STORAGE_PREFIX = 'alimentation_profit_pct_v1_';
+const PCT_STORAGE_PREFIX = 'alimentation_profit_pct_v1_';
+const PRODUCT_STORAGE_PREFIX = 'alimentation_profit_product_v1_';
 const PRESET_PERCENTAGES = [5, 10, 15, 20, 25, 30];
 
 function parsePercentInput(raw: string): number {
@@ -25,10 +26,9 @@ function parsePercentInput(raw: string): number {
 
 function loadSavedPercent(storeId: string): string {
   try {
-    const val = window.localStorage.getItem(`${STORAGE_PREFIX}${storeId}`);
+    const val = window.localStorage.getItem(`${PCT_STORAGE_PREFIX}${storeId}`);
     if (val !== null && val.trim() !== '') {
-      const parsed = parsePercentInput(val);
-      return String(parsed);
+      return String(parsePercentInput(val));
     }
   } catch {
     // Ignore storage access errors
@@ -38,7 +38,23 @@ function loadSavedPercent(storeId: string): string {
 
 function savePercent(storeId: string, value: string): void {
   try {
-    window.localStorage.setItem(`${STORAGE_PREFIX}${storeId}`, value);
+    window.localStorage.setItem(`${PCT_STORAGE_PREFIX}${storeId}`, value);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function loadSavedProductId(storeId: string): string {
+  try {
+    return window.localStorage.getItem(`${PRODUCT_STORAGE_PREFIX}${storeId}`) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveProductId(storeId: string, productId: string): void {
+  try {
+    window.localStorage.setItem(`${PRODUCT_STORAGE_PREFIX}${storeId}`, productId);
   } catch {
     // Ignore storage access errors
   }
@@ -53,10 +69,20 @@ export function ProfitsView({
   onResetWeek,
 }: ProfitsViewProps) {
   const [percentInput, setPercentInput] = useState<string>(() => loadSavedPercent(store.id));
+  const [selectedProductId, setSelectedProductId] = useState<string>(() =>
+    loadSavedProductId(store.id)
+  );
 
   useEffect(() => {
     setPercentInput(loadSavedPercent(store.id));
+    setSelectedProductId(loadSavedProductId(store.id));
   }, [store.id]);
+
+  // Keep selectedProductId valid if products change or store has a fresh list
+  const resolvedSelectedProduct = useMemo(() => {
+    if (store.products.length === 0) return null;
+    return store.products.find((p) => p.id === selectedProductId) ?? store.products[0];
+  }, [store.products, selectedProductId]);
 
   const percent = useMemo(() => parsePercentInput(percentInput), [percentInput]);
 
@@ -81,22 +107,46 @@ export function ProfitsView({
     savePercent(store.id, str);
   };
 
+  const handleSelectProduct = (productId: string) => {
+    setSelectedProductId(productId);
+    saveProductId(store.id, productId);
+  };
+
   const weekDates = useMemo(
     () => getWeekDates(anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset),
     [anchorDateIso, settings.weekStart, settings.weekEnd, weekOffset]
   );
 
   const summary = useMemo(() => {
-    const weekTotal = weekDates.reduce(
-      (weekSum, dateIso) =>
-        weekSum + store.products.reduce((sum, p) => sum + getProductValue(store, p, dateIso), 0),
-      0
-    );
-    const weekProfit = Math.round((weekTotal * percent) / 100);
-    const weekRest = weekTotal - weekProfit;
+    const productTotals = store.products.map((p) => ({
+      id: p.id,
+      name: p.name,
+      type: p.type,
+      total: weekDates.reduce((sum, dateIso) => sum + getProductValue(store, p, dateIso), 0),
+    }));
 
-    return {weekTotal, weekProfit, weekRest};
-  }, [store, weekDates, percent]);
+    const selectedEntry = resolvedSelectedProduct
+      ? productTotals.find((row) => row.id === resolvedSelectedProduct.id) ?? null
+      : null;
+
+    const otherProducts = productTotals
+      .filter((row) => row.id !== resolvedSelectedProduct?.id)
+      .sort((a, b) => b.total - a.total);
+
+    const selectedTotal = selectedEntry?.total ?? 0;
+    const selectedProfit = Math.round((selectedTotal * percent) / 100);
+    const othersTotal = otherProducts.reduce((sum, row) => sum + row.total, 0);
+    const weekTotal = selectedTotal + othersTotal;
+
+    return {
+      selectedEntry,
+      otherProducts,
+      selectedTotal,
+      selectedProfit,
+      othersTotal,
+      weekTotal,
+    };
+  }, [store, weekDates, resolvedSelectedProduct, percent]);
 
   const weekRangeLabel = useMemo(() => {
     const start = parseIsoDate(weekDates[0]);
@@ -121,7 +171,7 @@ export function ProfitsView({
 
   return (
     <div className="space-y-5">
-      {/* Header & percentage calculator */}
+      {/* Header & commission calculator */}
       <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -168,99 +218,195 @@ export function ProfitsView({
           </div>
         </div>
 
-        {/* Percentage input block */}
-        <div className="mt-4 rounded-xl border border-[#e3eee6] bg-[#f6faf7] p-4">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-            <div className="w-full max-w-xs">
-              <label
-                htmlFor="profit-percent-input"
-                className="mb-1.5 block text-xs font-semibold text-[#33483c]"
-              >
-                Pourcentage des bénéfices (%)
-              </label>
-              <div className="relative">
-                <input
-                  id="profit-percent-input"
-                  type="text"
-                  inputMode="decimal"
-                  value={percentInput}
-                  onChange={(e) => handlePercentChange(e.target.value)}
-                  placeholder="Ex. 10"
-                  className="min-h-[46px] w-full rounded-lg border border-[#cbd9ce] bg-white pl-3.5 pr-10 font-mono text-lg font-bold text-[#14231b] placeholder:text-[#74877c] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"
-                />
-                <Percent
-                  className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#075b35]"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-[#52655a]">Choix rapides</p>
-              <div className="flex flex-wrap gap-1.5">
-                {PRESET_PERCENTAGES.map((preset) => {
-                  const active = percent === preset;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => handlePresetClick(preset)}
-                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                        active
-                          ? 'bg-[#075b35] text-white'
-                          : 'border border-[#cbd9ce] bg-white text-[#33483c] hover:bg-[#eaf6ef] hover:text-[#075b35]'
-                      }`}
-                    >
-                      {preset} %
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <p className="mt-3 border-t border-[#e3eee6] pt-3 text-xs text-[#4e6156] tabular-nums">
-            Formule :{' '}
-            <span className="font-mono font-semibold text-[#14231b]">
-              {formatMoney(summary.weekTotal)}
-            </span>{' '}
-            ×{' '}
-            <span className="font-mono font-semibold text-[#14231b]">
-              {formattedPercent} %
-            </span>{' '}
-            ={' '}
-            <span className="font-mono font-bold text-[#075b35]">
-              {formatMoney(summary.weekProfit)}
-            </span>
+        {store.products.length === 0 ? (
+          <p className="mt-5 rounded-xl border border-dashed border-[#cbd9ce] bg-[#f8fbf9] px-4 py-6 text-center text-sm text-[#52655a]">
+            Ajoutez au moins un article dans cette boutique pour calculer vos bénéfices.
           </p>
-        </div>
+        ) : (
+          <>
+            {/* Article selector + commission percentage */}
+            <div className="mt-4 rounded-xl border border-[#e3eee6] bg-[#f6faf7] p-4 space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="profit-product-select"
+                    className="mb-1.5 block text-xs font-semibold text-[#33483c]"
+                  >
+                    Article soumis à la commission (bénéfices)
+                  </label>
+                  <select
+                    id="profit-product-select"
+                    value={resolvedSelectedProduct?.id ?? ''}
+                    onChange={(e) => handleSelectProduct(e.target.value)}
+                    className="min-h-[46px] w-full rounded-lg border border-[#cbd9ce] bg-white px-3.5 text-sm font-semibold text-[#14231b] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15"
+                  >
+                    {store.products.map((product) => (
+                      <option key={product.id} value={product.id}>
+                        {product.name}
+                        {product.type === 'composed' ? ' (composé)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-        {/* Summary KPI cards */}
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-4">
-            <p className="text-xs font-medium text-[#52655a]">Total de la semaine</p>
-            <p className="mt-1 font-display text-2xl font-bold text-[#14231b] tabular-nums">
-              {formatMoney(summary.weekTotal)}
-            </p>
-          </div>
+                <div>
+                  <label
+                    htmlFor="profit-percent-input"
+                    className="mb-1.5 block text-xs font-semibold text-[#33483c]"
+                  >
+                    Pourcentage de commission (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="profit-percent-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={percentInput}
+                      onChange={(e) => handlePercentChange(e.target.value)}
+                      placeholder="Ex. 10"
+                      className="min-h-[46px] w-full rounded-lg border border-[#cbd9ce] bg-white pl-3.5 pr-10 font-mono text-lg font-bold text-[#14231b] placeholder:text-[#74877c] focus:border-[#075b35] focus:outline-none focus:ring-2 focus:ring-[#075b35]/15 tabular-nums"
+                    />
+                    <Percent
+                      className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#075b35]"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              </div>
 
-          <div className="rounded-xl border border-[#b9dec8] bg-[#eaf6ef] p-4">
-            <p className="text-xs font-semibold text-[#24543a]">
-              Bénéfices ({formattedPercent} %)
-            </p>
-            <p className="mt-1 font-display text-2xl font-bold text-[#075b35] tabular-nums">
-              {formatMoney(summary.weekProfit)}
-            </p>
-          </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs font-medium text-[#52655a]">Choix rapides</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_PERCENTAGES.map((preset) => {
+                    const active = percent === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => handlePresetClick(preset)}
+                        className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-[#075b35] text-white'
+                            : 'border border-[#cbd9ce] bg-white text-[#33483c] hover:bg-[#eaf6ef] hover:text-[#075b35]'
+                        }`}
+                      >
+                        {preset} %
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          <div className="rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-4">
-            <p className="text-xs font-medium text-[#52655a]">Reste (hors bénéfices)</p>
-            <p className="mt-1 font-display text-2xl font-bold text-[#14231b] tabular-nums">
-              {formatMoney(summary.weekRest)}
-            </p>
-          </div>
-        </div>
+              {summary.selectedEntry && (
+                <p className="border-t border-[#e3eee6] pt-3 text-xs text-[#4e6156] tabular-nums">
+                  Calcul sur <span className="font-semibold text-[#14231b]">{summary.selectedEntry.name}</span> :{' '}
+                  <span className="font-mono font-semibold text-[#14231b]">
+                    {formatMoney(summary.selectedTotal)}
+                  </span>{' '}
+                  ×{' '}
+                  <span className="font-mono font-semibold text-[#14231b]">
+                    {formattedPercent} %
+                  </span>{' '}
+                  ={' '}
+                  <span className="font-mono font-bold text-[#075b35]">
+                    {formatMoney(summary.selectedProfit)}
+                  </span>
+                </p>
+              )}
+            </div>
+
+            {/* Summary KPI cards */}
+            <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-[#b9dec8] bg-[#eaf6ef] p-4">
+                <p className="truncate text-xs font-semibold text-[#24543a]">
+                  Bénéfices · {summary.selectedEntry?.name ?? 'Article'} ({formattedPercent} %)
+                </p>
+                <p className="mt-1 font-display text-2xl font-bold text-[#075b35] tabular-nums">
+                  {formatMoney(summary.selectedProfit)}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[#24543a] tabular-nums">
+                  Encaissé : {formatMoney(summary.selectedTotal)}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-4">
+                <p className="text-xs font-medium text-[#52655a]">
+                  Autres articles (encaissé)
+                </p>
+                <p className="mt-1 font-display text-2xl font-bold text-[#14231b] tabular-nums">
+                  {formatMoney(summary.othersTotal)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#64786c]">
+                  {summary.otherProducts.length}{' '}
+                  {summary.otherProducts.length > 1 ? 'articles sans commission' : 'article sans commission'}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#dce8df] bg-[#f8fbf9] p-4">
+                <p className="text-xs font-medium text-[#52655a]">Total encaissé (semaine)</p>
+                <p className="mt-1 font-display text-2xl font-bold text-[#14231b] tabular-nums">
+                  {formatMoney(summary.weekTotal)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#64786c]">
+                  Tous les articles confondus
+                </p>
+              </div>
+            </div>
+          </>
+        )}
       </section>
+
+      {/* Other products: total cash collected only */}
+      {summary.otherProducts.length > 0 && (
+        <section className="rounded-2xl border border-[#dce8df] bg-white p-4 sm:p-6">
+          <div className="mb-4">
+            <h3 className="font-display text-lg font-bold text-[#14231b]">
+              Autres articles — argent encaissé
+            </h3>
+            <p className="mt-0.5 text-xs text-[#52655a]">
+              Somme totale encaissée pour chaque autre article de la semaine (sans calcul de commission).
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#dce8df] text-left text-xs text-[#52655a]">
+                  <th className="pb-2.5 pr-4 font-semibold">Article</th>
+                  <th className="pb-2.5 text-right font-semibold">Somme encaissée</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#edf3ee]">
+                {summary.otherProducts.map((row) => (
+                  <tr key={row.id}>
+                    <td className="py-3 pr-4 font-medium text-[#14231b]">
+                      {row.name}
+                      {row.type === 'composed' && (
+                        <span className="ml-2 text-[11px] font-normal text-[#a15c00]">
+                          Composé
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 text-right font-mono font-semibold text-[#14231b] tabular-nums whitespace-nowrap">
+                      {formatMoney(row.total)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-[#dce8df] bg-[#f8fbf9]">
+                  <td className="py-3 pl-2 pr-4 text-sm font-semibold text-[#14231b]">
+                    Total des autres articles
+                  </td>
+                  <td className="py-3 pr-2 text-right font-mono text-sm font-bold text-[#075b35] tabular-nums whitespace-nowrap">
+                    {formatMoney(summary.othersTotal)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
