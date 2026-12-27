@@ -10,6 +10,20 @@ initAppProtection();
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({
     immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      const checkForUpdate = () => {
+        if (navigator.onLine) {
+          void registration.update().catch(() => {});
+        }
+      };
+      window.addEventListener('online', checkForUpdate);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForUpdate();
+        }
+      });
+    },
     onOfflineReady() {
       // Service worker precache is ready for offline use
     },
