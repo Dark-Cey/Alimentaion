@@ -8,6 +8,7 @@ const ALLOWED_FRAME_HOST_PATTERNS = [
   /^alimentaion\.onrender\.com$/i,
   /\.onrender\.com$/i,
   /\.vercel\.app$/i,
+  /\.pages\.dev$/i,
 ];
 
 function isAllowedReferrerHost(referrer: string): boolean {
